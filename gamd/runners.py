@@ -387,6 +387,31 @@ class Runner:
 
         return debug_logger
 
+    def check_ligand_swap(self, simulation, step):
+        """
+        Multi-copy LiGaMD: if the boosted ligand copy has left the site and
+        another copy is bound, swap them, and record it in ligand-swaps.log.
+        """
+        swapper = getattr(self.gamd_simulation, "ligand_swapper", None)
+        if swapper is None:
+            return None
+        result = swapper.maybe_swap(simulation.context, step)
+        if result is None:
+            return None
+        partner, distances = result
+        swap_log = os.path.join(self.config.outputs.directory, "ligand-swaps.log")
+        is_new = not os.path.exists(swap_log)
+        with open(swap_log, "a") as swap_file:
+            if is_new:
+                swap_file.write("# step,swapped_copy,copy0_site_distance_nm,"
+                                "swapped_copy_site_distance_nm\n")
+            swap_file.write(f"{step},{partner},{distances[0]:.4f},"
+                            f"{distances[partner]:.4f}\n")
+        print(f"LiGaMD: step {step}: copy 0 left the site "
+              f"({distances[0]:.3f} nm); swapped with bound copy {partner} "
+              f"({distances[partner]:.3f} nm).")
+        return result
+
     def run(self, restart=False):
         chunk_size = self.chunk_size
         output_directory, overwrite_output, system, simulation, dt, \
@@ -441,6 +466,11 @@ class Runner:
         start_date_time = datetime.datetime.now()
         start_time = time.time()
         batch_run_rate = self.running_rates.get_batch_run_rate()
+        swapper = getattr(self.gamd_simulation, "ligand_swapper", None)
+        if swapper is not None and swapper.interval < batch_run_rate:
+            print(f"LiGaMD: swap-interval {swapper.interval} is shorter than the "
+                  f"{batch_run_rate}-step reporting batch; copies are checked "
+                  f"every {batch_run_rate} steps.")
         for batch_frame in running_range:
             step = self.running_rates.get_step_from_frame(batch_frame)
 
@@ -463,6 +493,7 @@ class Runner:
                 #
 
                 simulation.step(batch_run_rate)
+                self.check_ligand_swap(simulation, step)
                 if self.running_rates.is_debugging_step(batch_frame):
                     debug_logger.write_global_variables_values(integrator)
 

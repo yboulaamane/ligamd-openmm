@@ -104,6 +104,10 @@ class IntegratorConfig:
         self.friction_coefficient = 1.0 * unit.picoseconds ** -1
         self.number_of_steps = IntegratorNumberOfStepsConfig()
         self.timask1 = None
+        # Multi-copy LiGaMD: swap the boosted ligand copy for a bound one.
+        self.swap_site = None  # MDTraj selection of the binding site
+        self.swap_cutoff = 0.37 * unit.nanometer
+        self.swap_interval = 500  # steps
         return
 
     def serialize(self, root):
@@ -118,6 +122,10 @@ class IntegratorConfig:
         self.number_of_steps.serialize(xml_number_of_steps_tags)
         if self.timask1 is not None:
             assign_tag(root, "timask1", self.timask1)
+        if self.swap_site is not None:
+            assign_tag(root, "swap-site", self.swap_site)
+            assign_tag(root, "swap-cutoff", self.swap_cutoff.value_in_unit(unit.nanometer))
+            assign_tag(root, "swap-interval", self.swap_interval)
         return
 
 

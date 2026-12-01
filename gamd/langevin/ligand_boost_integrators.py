@@ -27,9 +27,12 @@ class DualLigandBoostIntegrator(GroupBoostIntegrator, ABC):
                  ntave, sigma0_ligand, sigma0_system, collision_rate,
                  temperature, restart_filename):
         
-        # FIX: Mapping Ligand -> NonBonded and System -> Dihedral
-        # This allows us to use the existing "DUAL_NON_BONDED_DIHEDRAL" kernel infrastructure.
-        # "Dihedral" labels the 2nd boost group: all torsion forces, in group 2.
+        # Mapping Ligand -> NonBonded and System -> Dihedral reuses the
+        # existing "DUAL_NON_BONDED_DIHEDRAL" variable names. "Dihedral" only
+        # labels the second boost: by default it acts on group 0, the remaining
+        # potential energy (LiGaMD), or on group 2, torsions only, for the
+        # "-dihedral" boost types. With system_group 0 the update step boosts
+        # f0 instead of adding it unboosted.
         group_dict = {ligand_group: "NonBonded", system_group: "Dihedral"}
         
         super(DualLigandBoostIntegrator, self).__init__(group_dict,
@@ -62,11 +65,13 @@ class LowerBoundDualLigandIntegrator(DualLigandBoostIntegrator):
     def __init__(self, dt=2.0 * unit.femtoseconds, ntcmdprep=200000, ntcmd=1000000, 
                  ntebprep=200000, nteb=1000000, nstlim=3000000, ntave=50000, 
                  sigma0p=6.0 * unit.kilocalories_per_mole, # Ligand
-                 sigma0d=6.0 * unit.kilocalories_per_mole, # All dihedrals
+                 sigma0d=6.0 * unit.kilocalories_per_mole, # Second boost
                  collision_rate=1.0 / unit.picoseconds,
-                 temperature=298.15 * unit.kelvin, restart_filename=None):
-        # Group 1 = Ligand (labeled NonBonded), Group 2 = All dihedrals (labeled Dihedral)
-        super(LowerBoundDualLigandIntegrator, self).__init__(1, 2, dt, ntcmdprep, ntcmd, ntebprep,
+                 temperature=298.15 * unit.kelvin, restart_filename=None,
+                 system_group=0):
+        # Group 1 = bound ligand (labeled NonBonded); system_group = second
+        # boost (labeled Dihedral): 0 for LiGaMD, 2 for torsions only.
+        super(LowerBoundDualLigandIntegrator, self).__init__(1, system_group, dt, ntcmdprep, ntcmd, ntebprep,
                                                              nteb, nstlim, ntave, sigma0p, sigma0d,
                                                              collision_rate, temperature, restart_filename)
     def _calculate_threshold_energy_and_effective_harmonic_constant(self, compute_type):
@@ -91,11 +96,12 @@ class UpperBoundDualLigandIntegrator(DualLigandBoostIntegrator):
     def __init__(self, dt=2.0 * unit.femtoseconds, ntcmdprep=200000, ntcmd=1000000, 
                  ntebprep=200000, nteb=1000000, nstlim=3000000, ntave=50000, 
                  sigma0p=6.0 * unit.kilocalories_per_mole, # Ligand
-                 sigma0d=6.0 * unit.kilocalories_per_mole, # All dihedrals
+                 sigma0d=6.0 * unit.kilocalories_per_mole, # Second boost
                  collision_rate=1.0 / unit.picoseconds,
-                 temperature=298.15 * unit.kelvin, restart_filename=None):
-        # Group 1 = Ligand (NonBonded), Group 2 = All dihedrals
-        super(UpperBoundDualLigandIntegrator, self).__init__(1, 2, dt, ntcmdprep, ntcmd, ntebprep,
+                 temperature=298.15 * unit.kelvin, restart_filename=None,
+                 system_group=0):
+        # Group 1 = bound ligand (NonBonded); system_group = second boost
+        super(UpperBoundDualLigandIntegrator, self).__init__(1, system_group, dt, ntcmdprep, ntcmd, ntebprep,
                                                              nteb, nstlim, ntave, sigma0p, sigma0d,
                                                              collision_rate, temperature, restart_filename)
     def _calculate_threshold_energy_and_effective_harmonic_constant(self, compute_type):
