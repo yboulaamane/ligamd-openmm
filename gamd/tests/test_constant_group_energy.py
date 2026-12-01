@@ -37,7 +37,8 @@ def _system_with_constant_group_2():
 def test_constant_group_energy_does_not_produce_nan(integrator_class):
     system, positions = _system_with_constant_group_2()
     integrator = integrator_class(dt=1.0 * unit.femtoseconds, ntcmdprep=100, ntcmd=200,
-                                  ntebprep=100, nteb=200, nstlim=600, ntave=50)
+                                  ntebprep=100, nteb=200, nstlim=600, ntave=50,
+                                  system_group=2)
     integrator.setRandomNumberSeed(1)
     context = openmm.Context(system, integrator, openmm.Platform.getPlatformByName("Reference"))
     context.setPositions(positions)

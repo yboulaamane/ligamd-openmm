@@ -142,6 +142,13 @@ def parse_integrator_tag(tag):
                 integrator_tag, float, useunit=unit.picoseconds**-1)
         elif integrator_tag.tag == "timask1":
             integrator_config.timask1 = assign_tag(integrator_tag, str)
+        elif integrator_tag.tag == "swap-site":
+            integrator_config.swap_site = assign_tag(integrator_tag, str)
+        elif integrator_tag.tag == "swap-cutoff":
+            integrator_config.swap_cutoff = assign_tag(
+                integrator_tag, float, useunit=unit.nanometer)
+        elif integrator_tag.tag == "swap-interval":
+            integrator_config.swap_interval = assign_tag(integrator_tag, int)
         elif integrator_tag.tag == "number-of-steps":
             for number_steps_tag in integrator_tag:
                 if number_steps_tag.tag == "conventional-md-prep":

@@ -8,9 +8,12 @@ from openmm import XmlSerializer
 from openmm.app import PDBFile
 import copy
 import math
+import warnings
 
 from gamd import parser
 from gamd.integrator_factory import *
+from gamd.integrator_factory import LIGAND_FORCE_NAME, is_ligamd_boost_type
+from gamd.ligand_swap import LigandCopySwapper, group_ligand_copies
 
 def load_pdb_positions_and_box_vectors(pdb_coords_filename, need_box):
     try:
@@ -25,21 +28,25 @@ def load_pdb_positions_and_box_vectors(pdb_coords_filename, need_box):
 
 def separate_ligand_interactions(system, topology, timask1):
     """
-    Expose the ligand's nonbonded interaction energy E_L (ligand atoms with
-    every atom, defined by timask1) as Force Group 1 so it can be boosted.
+    Expose the bound ligand's nonbonded interaction energy E_L (its atoms with
+    every atom) as Force Group 1 so it can be boosted.
 
-    The main NonbondedForce is left untouched, so the unboosted potential is
-    exactly the original one (including PME reciprocal space). E_L is added in
-    group 1 and the same term with opposite sign is added in group 0, which
-    the integrator never boosts; the two cancel in the total energy.
+    timask1 may match several copies of the ligand, one residue each. Only
+    copy 0, the first matched residue, is the bound ligand and enters E_L; the
+    other copies stay in the main NonbondedForce like any other molecule, in
+    group 0. LigandCopySwapper keeps the bound molecule in the copy-0 slot.
+
+    The main NonbondedForce is left untouched for every copy, so the unboosted
+    potential is exactly the original one (including PME reciprocal space).
+    E_L is added in group 1 and the same term with opposite sign is added in
+    group 0; the two cancel in the total energy. Group 0 is therefore the
+    remaining potential energy, which the LiGaMD dual boost boosts second.
     """
     print(f"LiGaMD: Isolating ligand atoms using mask: {timask1}")
 
-    md_top = mdtraj.Topology.from_openmm(topology)
-    ligand_indices = md_top.select(timask1)
-    if len(ligand_indices) == 0:
-        raise ValueError(f"LiGaMD Error: No atoms found for mask '{timask1}'")
-    ligand_set = set(int(i) for i in ligand_indices)
+    copies = group_ligand_copies(topology, timask1)
+    ligand_indices = copies[0]
+    ligand_set = set(ligand_indices)
     all_indices = set(range(system.getNumParticles()))
 
     nb_force = None
@@ -104,13 +111,52 @@ def separate_ligand_interactions(system, topology, timask1):
             force.setUseSwitchingFunction(True)
             force.setSwitchingDistance(nb_force.getSwitchingDistance())
         force.setForceGroup(group)
-        system.addForce(force)
+        return force
 
-    make_ligand_force(1, group=1)
-    make_ligand_force(-1, group=0)
+    bound = make_ligand_force(1, group=1)
+    bound.setName(LIGAND_FORCE_NAME)
+    system.addForce(bound)
+    cancel = make_ligand_force(-1, group=0)
+    cancel.setName(LIGAND_FORCE_NAME + "Cancel")
+    system.addForce(cancel)
 
-    print(f"LiGaMD: Exposed nonbonded energy of {len(ligand_indices)} ligand atoms as Force Group 1.")
+    print(f"LiGaMD: Exposed nonbonded energy of {len(ligand_indices)} ligand atoms "
+          f"(copy 0 of {len(copies)}) as Force Group 1.")
     return system
+
+
+def create_ligand_swapper(system, topology, timask1, swap_site,
+                          swap_cutoff=0.37 * unit.nanometer, swap_interval=500):
+    """
+    Build the LigandCopySwapper for a multi-copy LiGaMD run, or return None
+    when there is nothing to swap: a single copy, or no swap site. A
+    multi-copy run without a swap site warns, since the boost then stays on
+    copy 0 even after it drifts into bulk solvent.
+    """
+    copies = group_ligand_copies(topology, timask1)
+    if len(copies) < 2:
+        if swap_site is not None:
+            print("LiGaMD: timask1 matches a single ligand copy; swap-site is ignored.")
+        return None
+    if swap_site is None:
+        warnings.warn(
+            f"LiGaMD: timask1 matches {len(copies)} ligand copies but no "
+            "<swap-site> is set. Only copy 0 is boosted, and it stays boosted "
+            "even after it leaves the binding site. Set <swap-site> so the "
+            "boost moves to whichever copy is bound.")
+        return None
+    site_indices = mdtraj.Topology.from_openmm(topology).select(swap_site)
+    if len(site_indices) == 0:
+        raise ValueError(
+            f"LiGaMD Error: swap-site '{swap_site}' matches no atoms. Residue "
+            "numbers are those of the input topology (an Amber prmtop numbers "
+            "residues from 1), not necessarily the literature numbering.")
+    swapper = LigandCopySwapper(copies, site_indices, cutoff=swap_cutoff,
+                                interval=swap_interval, system=system)
+    print(f"LiGaMD: {len(copies)} ligand copies; swapping the boosted copy when it "
+          f"leaves '{swap_site}' (cutoff {swapper.cutoff} nm, every "
+          f"{swapper.interval} steps).")
+    return swapper
 
 
 class GamdSimulation:
@@ -128,6 +174,7 @@ class GamdSimulation:
         self.box_vectors = None
         self.platform = "CUDA"
         self.device_index = 0
+        self.ligand_swapper = None
 
 
 class GamdSimulationFactory:
@@ -231,7 +278,8 @@ class GamdSimulationFactory:
         # --- LIGAMD FORCE SPLITTING ---
         # If LiGaMD is requested, we must modify the system structure BEFORE creating the integrator
         boost_type = config.integrator.boost_type
-        if boost_type in ["ligamd", "ligamd-dual", "lower-ligand", "upper-ligand", "lower-dual-ligand", "upper-dual-ligand", "upper-ligamd", "upper-ligamd-dual"]:
+        # Same test as GamdIntegratorFactory, so every LiGaMD alias is split.
+        if is_ligamd_boost_type(boost_type):
             if not hasattr(config.integrator, "timask1") or config.integrator.timask1 is None:
                 raise Exception("LiGaMD Error: 'timask1' must be defined in the XML integrator section.")
             
@@ -240,6 +288,13 @@ class GamdSimulationFactory:
                 gamdSimulation.topology,
                 config.integrator.timask1
             )
+            gamdSimulation.ligand_swapper = create_ligand_swapper(
+                gamdSimulation.system,
+                gamdSimulation.topology,
+                config.integrator.timask1,
+                config.integrator.swap_site,
+                config.integrator.swap_cutoff,
+                config.integrator.swap_interval)
 
         # --- INTEGRATOR CREATION ---
         if config.integrator.algorithm == "langevin":

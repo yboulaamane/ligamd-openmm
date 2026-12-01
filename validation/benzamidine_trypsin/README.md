@@ -2,6 +2,8 @@
 
 This benchmark is repository evidence that the LiGaMD dual-boost implementation enhances ligand-egress sampling relative to conventional MD and protein-only GaMD. It is not presented as an independent mechanistic paper or as a physical-rate calculation.
 
+These runs predate the LiGaMD-faithful dual boost. They used a single benzamidine copy and a second boost on torsions only, which is now the `ligamd-dual-dihedral` / `upper-ligamd-dual-dihedral` boost type. The current `ligamd-dual` boosts the remaining potential energy instead and supports multiple ligand copies, so it is expected to accelerate rebinding as well; these data do not test that.
+
 ## Result
 
 Six independent replicas were analyzed for each method over the common 70–500 ns production window.
