@@ -111,6 +111,10 @@ class IntegratorConfig:
         # Ligand atoms the bound test measures (MDTraj selection applied within
         # each copy); None means every ligand atom.
         self.swap_ligand_atoms = None
+        # LiGaMD2 binding pocket: an MDTraj selection, or protein residues
+        # within pocket_cutoff of ligand copy 0 in the input coordinates.
+        self.pocket = None
+        self.pocket_cutoff = 0.5 * unit.nanometer
         return
 
     def serialize(self, root):
@@ -131,6 +135,10 @@ class IntegratorConfig:
             assign_tag(root, "swap-interval", self.swap_interval)
             if self.swap_ligand_atoms is not None:
                 assign_tag(root, "swap-ligand-atoms", self.swap_ligand_atoms)
+        if self.pocket is not None:
+            assign_tag(root, "pocket", self.pocket)
+        if "ligamd2" in str(self.boost_type):
+            assign_tag(root, "pocket-cutoff", self.pocket_cutoff.value_in_unit(unit.nanometer))
         return
 
 

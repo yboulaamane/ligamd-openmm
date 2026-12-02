@@ -23,7 +23,7 @@ from gamd.langevin.total_boost_integrators import UpperBoundIntegrator as TotalB
 
 # --- NEW LiGaMD IMPORTS ---
 from gamd.langevin.ligand_boost_integrators import (
-    LowerBoundLigandIntegrator, LowerBoundDualLigandIntegrator,
+    LowerBoundLigandIntegrator, LowerBoundDualLigandIntegrator, MixedBoundDualLigandIntegrator,
     UpperBoundLigandIntegrator, UpperBoundDualLigandIntegrator)
 # --------------------------
 
@@ -192,6 +192,9 @@ def create_upper_dual_non_bonded_dihederal_boost_integrator(system, temperature,
 # (group 2), which is standard GaMD dual boost rather than LiGaMD.
 
 LIGAND_FORCE_NAME = "LiGaMDBoundLigandInteraction"
+# LiGaMD2 also moves bonded terms and 1-4 pairs of the ligand and pocket into
+# group 1, in forces whose names start with this prefix.
+ESSENTIAL_FORCE_PREFIX = "LiGaMDEssential"
 LIGAND_GROUP = 1
 REMAINDER_GROUP = 0
 DIHEDRAL_GROUP = 2
@@ -202,16 +205,28 @@ def is_ligamd_boost_type(boost_type_str):
     return "ligamd" in boost_type_str or "ligand" in boost_type_str
 
 
+def is_ligamd2_boost_type(boost_type_str):
+    """True for the LiGaMD2 types, whose selective boost also covers the pocket."""
+    return "ligamd2" in boost_type_str
+
+
+def is_boosted_force_name(name):
+    """Forces that make up the selectively boosted energy (group 1)."""
+    return name == LIGAND_FORCE_NAME or name.startswith(ESSENTIAL_FORCE_PREFIX)
+
+
 def set_ligamd_groups(system):
     """
-    Put the bound ligand's +E_L force in group 1 and every other force in
-    group 0. Group 0 is then the remaining potential energy. Forces left in any
-    other group would be dropped from the dynamics, because the group-boost
-    integrators only apply group 0 and the boosted groups.
+    Put the selectively boosted forces in group 1 (LiGaMD: the bound ligand's
+    +E_L; LiGaMD2: also the moved bonded and 1-4 terms of ligand and pocket) and
+    every other force in group 0. Group 0 is then the remaining potential
+    energy. Forces left in any other group would be dropped from the dynamics,
+    because the group-boost integrators only apply group 0 and the boosted
+    groups.
     """
     found = False
     for force in system.getForces():
-        if force.getName() == LIGAND_FORCE_NAME:
+        if is_boosted_force_name(force.getName()):
             force.setForceGroup(LIGAND_GROUP)
             found = True
         else:
@@ -259,6 +274,15 @@ def create_lower_dual_ligand_boost_integrator(system, temperature, dt, ntcmdprep
     return _create_dual_ligand_boost_integrator(LowerBoundDualLigandIntegrator, system, temperature, dt,
                                                 ntcmdprep, ntcmd, ntebprep, nteb, nstlim, ntave,
                                                 sigma0p, sigma0d, dihedral_only)
+
+
+def create_mixed_dual_ligand_boost_integrator(system, temperature, dt, ntcmdprep, ntcmd, ntebprep, nteb, nstlim,
+                                              ntave, sigma0p, sigma0d):
+    """Upper-bound threshold on the selective boost (group 1), lower bound on
+    the second boost (group 0), as in the LiGaMD and LiGaMD2 papers."""
+    return _create_dual_ligand_boost_integrator(MixedBoundDualLigandIntegrator, system, temperature, dt,
+                                                ntcmdprep, ntcmd, ntebprep, nteb, nstlim, ntave,
+                                                sigma0p, sigma0d, False)
 
 
 def create_upper_dual_ligand_boost_integrator(system, temperature, dt, ntcmdprep, ntcmd, ntebprep, nteb, nstlim,
@@ -331,28 +355,34 @@ class GamdIntegratorFactory:
             second_boost_type = BoostType.DIHEDRAL
 
         # --- NEW LOGIC FOR LIGAMD ---
-        elif boost_type_str in ["ligamd", "lower-ligand"]:
+        elif boost_type_str in ["ligamd", "lower-ligand", "ligamd2"]:
             result = create_lower_ligand_boost_integrator(system, temperature, dt, ntcmdprep, ntcmd,
                                                           ntebprep, nteb, nstlim, ntave, sigma0p)
             first_boost_type = BoostType.NON_BONDED # Repurposed as "Ligand"
             second_boost_type = BoostType.TOTAL # Unused placeholder
 
         elif boost_type_str in ["ligamd-dual", "lower-dual-ligand",
-                                "ligamd-dual-dihedral"]:
+                                "ligamd-dual-dihedral", "ligamd2-dual"]:
             result = create_lower_dual_ligand_boost_integrator(
                 system, temperature, dt, ntcmdprep, ntcmd, ntebprep, nteb, nstlim, ntave, sigma0p, sigma0d,
                 dihedral_only=boost_type_str.endswith("-dihedral"))
             first_boost_type = BoostType.NON_BONDED  # bound ligand
             second_boost_type = BoostType.DIHEDRAL   # remaining potential (group 0), or torsions for -dihedral
 
-        elif boost_type_str in ["upper-ligamd", "upper-ligand"]:
+        elif boost_type_str in ["mixed-ligamd-dual", "mixed-ligamd2-dual"]:
+            result = create_mixed_dual_ligand_boost_integrator(
+                system, temperature, dt, ntcmdprep, ntcmd, ntebprep, nteb, nstlim, ntave, sigma0p, sigma0d)
+            first_boost_type = BoostType.NON_BONDED  # selective boost, upper bound
+            second_boost_type = BoostType.DIHEDRAL   # remaining potential (group 0), lower bound
+
+        elif boost_type_str in ["upper-ligamd", "upper-ligand", "upper-ligamd2"]:
             result = create_upper_ligand_boost_integrator(system, temperature, dt, ntcmdprep, ntcmd,
                                                           ntebprep, nteb, nstlim, ntave, sigma0p)
             first_boost_type = BoostType.NON_BONDED
             second_boost_type = BoostType.TOTAL
 
         elif boost_type_str in ["upper-ligamd-dual", "upper-dual-ligand",
-                                "upper-ligamd-dual-dihedral"]:
+                                "upper-ligamd-dual-dihedral", "upper-ligamd2-dual"]:
             result = create_upper_dual_ligand_boost_integrator(
                 system, temperature, dt, ntcmdprep, ntcmd, ntebprep, nteb, nstlim, ntave, sigma0p, sigma0d,
                 dihedral_only=boost_type_str.endswith("-dihedral"))
