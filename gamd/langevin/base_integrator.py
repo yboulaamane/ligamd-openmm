@@ -217,9 +217,14 @@ class GroupBoostIntegrator(GamdLangevinIntegrator, ABC):
             "oldVavg": 0, "sigmaV": 0, "M2": 0, "wVavg": 0,
             "k": 0.0, "k0prime": 0, "k0doubleprime": 0, "k0doubleprime_window": 0,
             "boosted_energy": 0, "check_boost": 0,
-            "threshold_energy": -1E99, "energy_scale": 1.0,
-            "sigma_threshold": 0.001, "energy_diff_threshold": 0.001,
-            "boost_threshold": 0.001}
+            "threshold_energy": -1E99,
+            # Absolute tolerances (kJ/mol) for "no statistics yet" and
+            # "Vmax == Vmin". They must not scale with |V|: a group whose
+            # potential is ~1e5-1e6 kJ/mol (solvent, total energy) has a real
+            # sigmaV of a few hundred kJ/mol, which a relative 0.1% tolerance
+            # would treat as zero and so never boost.
+            "sigma_threshold": 1e-6, "energy_diff_threshold": 1e-6,
+            "boost_threshold": 1e-6}
         #
         # These variables are always kept for reporting, regardless of boost 
         # type
@@ -349,15 +354,6 @@ class GroupBoostIntegrator(GamdLangevinIntegrator, ABC):
         # We do not apply the boost potential to the energy value since 
         # energy is read only.
         #
-        
-        # Calculate dynamic threshold based on energy scale
-        self.add_compute_global_by_name(
-            "energy_scale", "max(max(abs({0}), abs({1})), 1.0)", 
-            ["threshold_energy", "StartingPotentialEnergy"], compute_type)
-        
-        self.add_compute_global_by_name(
-            "boost_threshold", "0.001 * {0}", ["energy_scale"], 
-            compute_type)
         
         # Handle division by zero when Vmax = Vmin (no energy variation)
         self.add_compute_global_by_name(
@@ -608,18 +604,6 @@ class GroupBoostIntegrator(GamdLangevinIntegrator, ABC):
         self.add_compute_global_by_name("threshold_energy", "{0}", ["Vmax"],
                                         compute_type, group_id)
 
-        # Calculate dynamic thresholds based on energy scale
-        self.add_compute_global_by_name(
-            "energy_scale", "max(max(abs({0}), abs({1})), max(abs({2}), 1.0))", 
-            ["Vmax", "Vmin", "Vavg"], compute_type, group_id)
-        
-        self.add_compute_global_by_name(
-            "sigma_threshold", "0.001 * {0}", ["energy_scale"], 
-            compute_type, group_id)
-        
-        self.add_compute_global_by_name(
-            "energy_diff_threshold", "0.001 * {0}", ["energy_scale"], 
-            compute_type, group_id)
 
         # Handle the case when sigmaV is 0 (insufficient statistics) or when Vmax = Vmin (no energy variation)
         # In these cases, we don't apply any boost (k0prime = 0)
@@ -639,18 +623,6 @@ class GroupBoostIntegrator(GamdLangevinIntegrator, ABC):
             self, compute_type):
         self.set_global_by_name_to_value("k0", "1.0", compute_type)
 
-        # Calculate dynamic thresholds based on energy scale
-        self.add_compute_global_by_name(
-            "energy_scale", "max(max(abs({0}), abs({1})), max(abs({2}), 1.0))", 
-            ["Vmax", "Vmin", "Vavg"], compute_type)
-        
-        self.add_compute_global_by_name(
-            "sigma_threshold", "0.001 * {0}", ["energy_scale"], 
-            compute_type)
-        
-        self.add_compute_global_by_name(
-            "energy_diff_threshold", "0.001 * {0}", ["energy_scale"], 
-            compute_type)
 
         # Handle the case when sigmaV is 0 (insufficient statistics) or when Vmax = Vmin (no energy variation)
         # In these cases, we don't apply any boost (k0doubleprime = 0)
@@ -701,11 +673,6 @@ class GroupBoostIntegrator(GamdLangevinIntegrator, ABC):
         group_name = self.get_group_dict()[group_id]
         g = ComputeType.GROUP
         self.add_compute_global_by_name("k0", "1.0", [], g, group_id)
-        self.add_compute_global_by_name(
-            "energy_scale", "max(max(abs({0}), abs({1})), max(abs({2}), 1.0))",
-            ["Vmax", "Vmin", "Vavg"], g, group_id)
-        self.add_compute_global_by_name("sigma_threshold", "0.001 * {0}", ["energy_scale"], g, group_id)
-        self.add_compute_global_by_name("energy_diff_threshold", "0.001 * {0}", ["energy_scale"], g, group_id)
         self.add_compute_global_by_name(
             "k0doubleprime",
             "select(step({1} - {5}) * step(abs({2} - {3}) - {6}) * step(abs({4} - {3}) - {6}), "

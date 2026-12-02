@@ -316,10 +316,11 @@ def _upper(v):
     return k0, v["Vmin"] + (v["Vmax"] - v["Vmin"]) / k0
 
 
-@pytest.mark.parametrize("sigma0p, upper_branch", [(0.5, True), (1.0, False)])
+@pytest.mark.parametrize("sigma0p, upper_branch", [(0.5, True), (3.0, False)])
 def test_mixed_bounds_use_upper_for_the_selective_boost_and_lower_for_the_second(sigma0p, upper_branch):
     # sigma0p = 0.5 kcal/mol gives 0 < k0'' <= 1 here, so the upper bound is
-    # used; 1.0 gives k0'' > 1, so it falls back to the lower bound (Eq. 7).
+    # used; 3.0 exceeds sigmaV, so k0'' <= 0 and it falls back to the lower
+    # bound (Eq. 7).
     t = _thresholds_after_equilibration("mixed-ligamd2-dual", sigma0p)
     for group, rule in (("NonBonded", _upper), ("Dihedral", _lower)):
         k0, E = rule(t[group])
