@@ -283,7 +283,8 @@ LiGaMD is meant to run with several copies of the ligand: one bound and the rest
 - Make `<timask1>` match every copy, e.g. `resname BEN`. Each copy must be a single residue of the same molecule, with the same atom order. The first matched residue is copy 0.
 - Only copy 0 is boosted (group 1). The other copies interact through the main `NonbondedForce` like any other molecule, so they are in group 0 and get the second boost in `ligamd-dual` and `upper-ligamd-dual`.
 - The force groups are fixed when the system is built, so the boost cannot move to another molecule. Instead, every `<swap-interval>` steps the run checks whether copy 0 is still bound. If it has left the site and another copy is bound, the two copies swap positions and velocities. The closest bound copy is chosen when several are bound.
-- A copy is bound when any of its atoms is within `<swap-cutoff>` of any atom of `<swap-site>`, using the minimum image across periodic boundaries. The paper's criterion for trypsin–benzamidine is the ligand N within 3.7 Å of Asp189 CG.
+- A copy is bound when any of its atoms is within `<swap-cutoff>` of any atom of `<swap-site>`, using the minimum image across periodic boundaries. `<swap-ligand-atoms>` limits that test to some atoms of each copy; the swap still exchanges whole molecules.
+- The paper's criterion for trypsin–benzamidine is the ligand N within 3.7 Å of Asp189 CG. To match it, set `<swap-ligand-atoms>` to the amidine nitrogens, e.g. `name N1 or name N2` (use your ligand's atom names). With the default (every atom, hydrogens included), a copy whose amidine hydrogens touch Asp189 counts as bound while its N is still 4–5 Å away, so the boost can move to a copy that only grazes the pocket.
 - `<swap-site>` is an MDTraj selection in your topology's own numbering. An Amber prmtop numbers residues from 1, so Asp189 in chymotrypsin numbering is usually not `resSeq 189` there; check the residue in your topology first.
 - Copies are checked once per reporting batch (the GCD of the reporting intervals), so a `<swap-interval>` shorter than that batch is checked once per batch.
 - Each swap is written to `ligand-swaps.log`. Because a swap exchanges molecules, a ligand residue's trajectory jumps at each logged step; use the log to follow a physical molecule.
@@ -295,6 +296,7 @@ Without `<swap-site>`, or with a single copy, nothing is swapped. A multi-copy r
 | `<swap-site>` | none | MDTraj selection of the binding-site atoms |
 | `<swap-cutoff>` | `0.37` | Binding distance, nm |
 | `<swap-interval>` | `500` | Steps between checks |
+| `<swap-ligand-atoms>` | every ligand atom | MDTraj selection applied within each copy: the ligand atoms whose distance to the site decides "bound" |
 
 ---
 

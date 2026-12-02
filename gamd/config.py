@@ -108,6 +108,9 @@ class IntegratorConfig:
         self.swap_site = None  # MDTraj selection of the binding site
         self.swap_cutoff = 0.37 * unit.nanometer
         self.swap_interval = 500  # steps
+        # Ligand atoms the bound test measures (MDTraj selection applied within
+        # each copy); None means every ligand atom.
+        self.swap_ligand_atoms = None
         return
 
     def serialize(self, root):
@@ -126,6 +129,8 @@ class IntegratorConfig:
             assign_tag(root, "swap-site", self.swap_site)
             assign_tag(root, "swap-cutoff", self.swap_cutoff.value_in_unit(unit.nanometer))
             assign_tag(root, "swap-interval", self.swap_interval)
+            if self.swap_ligand_atoms is not None:
+                assign_tag(root, "swap-ligand-atoms", self.swap_ligand_atoms)
         return
 
 

@@ -13,7 +13,8 @@ import warnings
 from gamd import parser
 from gamd.integrator_factory import *
 from gamd.integrator_factory import LIGAND_FORCE_NAME, is_ligamd_boost_type
-from gamd.ligand_swap import LigandCopySwapper, group_ligand_copies
+from gamd.ligand_swap import (LigandCopySwapper, group_ligand_copies,
+                              select_probe_atoms)
 
 def load_pdb_positions_and_box_vectors(pdb_coords_filename, need_box):
     try:
@@ -126,12 +127,15 @@ def separate_ligand_interactions(system, topology, timask1):
 
 
 def create_ligand_swapper(system, topology, timask1, swap_site,
-                          swap_cutoff=0.37 * unit.nanometer, swap_interval=500):
+                          swap_cutoff=0.37 * unit.nanometer, swap_interval=500,
+                          swap_ligand_atoms=None):
     """
     Build the LigandCopySwapper for a multi-copy LiGaMD run, or return None
     when there is nothing to swap: a single copy, or no swap site. A
     multi-copy run without a swap site warns, since the boost then stays on
-    copy 0 even after it drifts into bulk solvent.
+    copy 0 even after it drifts into bulk solvent. `swap_ligand_atoms` (an
+    MDTraj selection applied within each copy) limits the bound test to those
+    ligand atoms; by default every ligand atom counts.
     """
     copies = group_ligand_copies(topology, timask1)
     if len(copies) < 2:
@@ -151,11 +155,16 @@ def create_ligand_swapper(system, topology, timask1, swap_site,
             f"LiGaMD Error: swap-site '{swap_site}' matches no atoms. Residue "
             "numbers are those of the input topology (an Amber prmtop numbers "
             "residues from 1), not necessarily the literature numbering.")
+    probe = None
+    if swap_ligand_atoms is not None:
+        probe = select_probe_atoms(topology, copies, swap_ligand_atoms)
     swapper = LigandCopySwapper(copies, site_indices, cutoff=swap_cutoff,
-                                interval=swap_interval, system=system)
+                                interval=swap_interval, system=system, probe=probe)
+    measured = ("every ligand atom" if swap_ligand_atoms is None
+                else f"ligand atoms '{swap_ligand_atoms}' ({len(probe)} per copy)")
     print(f"LiGaMD: {len(copies)} ligand copies; swapping the boosted copy when it "
-          f"leaves '{swap_site}' (cutoff {swapper.cutoff} nm, every "
-          f"{swapper.interval} steps).")
+          f"leaves '{swap_site}' (cutoff {swapper.cutoff} nm from {measured}, "
+          f"every {swapper.interval} steps).")
     return swapper
 
 
@@ -294,7 +303,8 @@ class GamdSimulationFactory:
                 config.integrator.timask1,
                 config.integrator.swap_site,
                 config.integrator.swap_cutoff,
-                config.integrator.swap_interval)
+                config.integrator.swap_interval,
+                config.integrator.swap_ligand_atoms)
 
         # --- INTEGRATOR CREATION ---
         if config.integrator.algorithm == "langevin":

@@ -48,6 +48,36 @@ def group_ligand_copies(topology, selection):
     return copies
 
 
+def select_probe_atoms(topology, copies, selection):
+    """
+    Atoms of each copy that the bound test measures, as positions within the
+    copy (the same for every copy). `selection` is an MDTraj selection applied
+    within each copy; atoms it matches outside the copies are ignored.
+
+    :param topology: an openmm.app.Topology
+    :param copies: list of lists of atom indices, as from group_ligand_copies
+    :param selection: MDTraj selection string, e.g. "name N1 or name N2"
+    :return: list of positions within a copy, sorted
+    """
+    import mdtraj
+    selected = set(int(i) for i in
+                   mdtraj.Topology.from_openmm(topology).select(selection))
+    probes = [[k for k, index in enumerate(copy) if index in selected]
+              for copy in copies]
+    if not probes[0]:
+        raise ValueError(
+            f"LiGaMD Error: swap-ligand-atoms '{selection}' matches no atom of "
+            "ligand copy 0. It is applied within each copy, so use names from "
+            "the ligand residue, e.g. 'name N1 or name N2'.")
+    for number, probe in enumerate(probes[1:], start=1):
+        if probe != probes[0]:
+            raise ValueError(
+                f"LiGaMD Error: swap-ligand-atoms '{selection}' matches atoms "
+                f"{probe} of ligand copy {number} but {probes[0]} of copy 0. "
+                "It must pick the same atoms of every copy.")
+    return probes[0]
+
+
 def _box_vectors_nm(state):
     box = state.getPeriodicBoxVectors(asNumpy=True)
     return np.asarray(box.value_in_unit(unit.nanometer))
@@ -79,14 +109,15 @@ class LigandCopySwapper:
     bound. If it has left the site and another copy is bound, swaps the two
     copies' positions and velocities so the boost stays on the bound ligand.
 
-    A copy is bound when the minimum-image distance from any of its atoms to
-    any atom of the site selection is below `cutoff`. The LiGaMD paper's
-    criterion for trypsin-benzamidine is the ligand N to Asp189:CG distance
-    below 3.7 A.
+    A copy is bound when the minimum-image distance from any of its probe
+    atoms to any atom of the site selection is below `cutoff`. The probe atoms
+    are every atom of the copy unless `probe` picks a subset. The LiGaMD
+    paper's criterion for trypsin-benzamidine is the ligand N to Asp189:CG
+    distance below 3.7 A, i.e. a probe of the amidine N atoms.
     """
 
     def __init__(self, copies, site_indices, cutoff=0.37 * unit.nanometer,
-                 interval=500, system=None):
+                 interval=500, system=None, probe=None):
         """
         :param copies: list of lists of atom indices, one list per copy;
             copy 0 is the boosted one. Atom k of every copy must be the same
@@ -97,6 +128,9 @@ class LigandCopySwapper:
         :param system: optional System, used to check that every copy has the
             same masses and non-bonded parameters atom by atom, which a swap
             requires.
+        :param probe: optional positions within a copy (0-based) of the atoms
+            the bound test measures, the same for every copy. Default: all
+            atoms. Swaps always exchange whole copies.
         """
         if len(copies) < 2:
             raise ValueError("LigandCopySwapper needs at least two ligand "
@@ -117,6 +151,13 @@ class LigandCopySwapper:
         self.cutoff = float(cutoff)
         self.interval = int(interval)
         self.copies = [np.asarray(copy, dtype=int) for copy in copies]
+        if probe is None:
+            probe = range(sizes[0])
+        probe = np.asarray(sorted(set(int(k) for k in probe)), dtype=int)
+        if len(probe) == 0 or probe[0] < 0 or probe[-1] >= sizes[0]:
+            raise ValueError("The swap probe must pick at least one atom of a "
+                             f"{sizes[0]}-atom ligand copy, got {list(probe)}.")
+        self.probe = probe
         self.site_indices = np.asarray(site_indices, dtype=int)
         self.number_of_swaps = 0
         self._last_block = 0
@@ -159,11 +200,11 @@ class LigandCopySwapper:
         return False
 
     def site_distances(self, state, periodic):
-        """Minimum-image distance (nm) from each copy to the site."""
+        """Minimum-image distance (nm) from each copy's probe atoms to the site."""
         positions = np.asarray(state.getPositions(asNumpy=True).value_in_unit(unit.nanometer))
         box = _box_vectors_nm(state) if periodic else None
         site = positions[self.site_indices]
-        return [minimum_image_distance(positions[copy], site, box)
+        return [minimum_image_distance(positions[copy[self.probe]], site, box)
                 for copy in self.copies]
 
     def find_swap_partner(self, distances):
