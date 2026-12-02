@@ -15,7 +15,7 @@ from gamd import config, parser
 from gamd.gamdSimulation import create_ligand_swapper, separate_ligand_interactions
 from gamd.integrator_factory import LIGAND_FORCE_NAME
 from gamd.ligand_swap import (LigandCopySwapper, group_ligand_copies,
-                              minimum_image_distance)
+                              minimum_image_distance, select_probe_atoms)
 from gamd.tests.ligamd_test_systems import (BOX_NM, build_ligand_system,
                                             group_energy, reference_context)
 
@@ -260,6 +260,95 @@ def test_swapper_rejects_a_site_overlapping_the_ligand():
         LigandCopySwapper([[4, 5, 6], [7, 8, 9]], [2, 5])
 
 
+# --- swap-ligand-atoms: which ligand atoms the bound test measures ----------
+# The test ligand is N1-C1-C2 laid out along x, 0.14 nm apart (atom k at
+# N1 + [0.14 k, 0.03 k, 0]).
+
+def _place_grazing(positions, copy, site_position):
+    """C1 and C2 within 0.37 nm of the site, N1 at 0.41 nm: bound by any atom, not by N1."""
+    positions[copy] += site_position + np.array([-0.28, 0.30, 0.0]) - positions[copy[0]]
+
+
+def test_select_probe_atoms_picks_positions_within_each_copy():
+    _, topology, _ = build_ligand_system(3)
+    copies = group_ligand_copies(topology, "resname LIG")
+    assert select_probe_atoms(topology, copies, "name N1") == [0]
+    assert select_probe_atoms(topology, copies, "name N1 or name C2") == [0, 2]
+    # atoms matched outside the copies (the protein's CG) are ignored
+    assert select_probe_atoms(topology, copies, "name N1 or name CG") == [0]
+
+
+def test_select_probe_atoms_rejects_a_selection_missing_copy_0():
+    _, topology, _ = build_ligand_system(2)
+    copies = group_ligand_copies(topology, "resname LIG")
+    with pytest.raises(ValueError, match="matches no atom of ligand copy 0"):
+        select_probe_atoms(topology, copies, "name CG")
+
+
+def test_select_probe_atoms_rejects_different_atoms_per_copy():
+    _, topology, _ = build_ligand_system(2)
+    copies = group_ligand_copies(topology, "resname LIG")
+    # residue 300 is copy 0 and residue 301 is copy 1: pick N1 in one, C1 in the other
+    with pytest.raises(ValueError, match="same atoms of every copy"):
+        select_probe_atoms(topology, copies,
+                           "(resSeq 300 and name N1) or (resSeq 301 and name C1)")
+
+
+def test_probe_must_pick_atoms_of_the_copy():
+    with pytest.raises(ValueError, match="at least one atom"):
+        LigandCopySwapper([[4, 5, 6], [7, 8, 9]], [2], probe=[])
+    with pytest.raises(ValueError, match="at least one atom"):
+        LigandCopySwapper([[4, 5, 6], [7, 8, 9]], [2], probe=[3])
+
+
+def test_grazing_copy_is_bound_by_any_atom_but_not_by_n1():
+    system, topology, positions = build_ligand_system(3)
+    copies = group_ligand_copies(topology, "resname LIG")
+    site = [2]
+    _place_grazing(positions, copies[1], positions[site[0]])
+
+    any_atom = LigandCopySwapper(copies, site, interval=1, system=system)
+    n1_only = LigandCopySwapper(copies, site, interval=1, system=system,
+                                probe=select_probe_atoms(topology, copies, "name N1"))
+    state = reference_context(system, positions).getState(getPositions=True)
+    assert any_atom.site_distances(state, True)[1] < 0.37
+    assert n1_only.site_distances(state, True)[1] == pytest.approx(np.hypot(0.28, 0.30), abs=1e-6)
+
+    context, _ = _context_with_velocities(system, positions)
+    before = _state(context)
+    assert n1_only.maybe_swap(context, 1) is None
+    np.testing.assert_array_equal(before[0], _state(context)[0])
+    assert any_atom.maybe_swap(context, 1)[0] == 1
+
+
+def test_probe_decides_whether_copy_0_is_bound_and_swaps_whole_copies():
+    # Copy 0 grazes the site (bound by any atom, not by N1); copy 2 has N1 at
+    # 0.3 nm. The default keeps copy 0; the N1 probe swaps copy 2 in.
+    system, topology, positions = build_ligand_system(3)
+    copies = group_ligand_copies(topology, "resname LIG")
+    site = [2]
+    _place_grazing(positions, copies[0], positions[site[0]])
+    _place(positions, copies[2], positions[site[0]], [0.0, -0.3, 0.0])
+
+    context, _ = _context_with_velocities(system, positions)
+    any_atom = LigandCopySwapper(copies, site, interval=1, system=system)
+    assert any_atom.maybe_swap(context, 1) is None
+
+    n1_only = LigandCopySwapper(copies, site, interval=1, system=system,
+                                probe=select_probe_atoms(topology, copies, "name N1"))
+    pos_before, vel_before = _state(context)
+    partner, distances = n1_only.maybe_swap(context, 1)
+    assert partner == 2
+    assert distances[0] == pytest.approx(np.hypot(0.28, 0.30), abs=1e-6)
+    assert distances[2] == pytest.approx(0.3, abs=1e-6)
+    pos_after, vel_after = _state(context)
+    # every atom moves, not only the probe atoms
+    np.testing.assert_allclose(pos_after[copies[0]], pos_before[copies[2]], atol=1e-9)
+    np.testing.assert_allclose(pos_after[copies[2]], pos_before[copies[0]], atol=1e-9)
+    np.testing.assert_allclose(vel_after[copies[0]], vel_before[copies[2]], atol=1e-9)
+    np.testing.assert_allclose(vel_after[copies[2]], vel_before[copies[0]], atol=1e-9)
+
+
 # --- wiring: factory helper, config and runner ------------------------------
 
 def test_create_ligand_swapper_cases():
@@ -277,6 +366,11 @@ def test_create_ligand_swapper_cases():
     assert list(swapper.site_indices) == [2]
     assert swapper.cutoff == pytest.approx(0.4)
     assert swapper.interval == 250
+    assert list(swapper.probe) == [0, 1, 2]
+
+    swapper = create_ligand_swapper(system, topology, "resname LIG", SITE,
+                                    swap_ligand_atoms="name N1")
+    assert list(swapper.probe) == [0]
 
 
 def test_single_copy_run_does_not_warn():
@@ -292,6 +386,7 @@ def test_swap_tags_default_and_parse(tmp_path):
     assert defaults.swap_site is None
     assert defaults.swap_cutoff == 0.37 * unit.nanometer
     assert defaults.swap_interval == 500
+    assert defaults.swap_ligand_atoms is None
 
     xml = tmp_path / "swap.xml"
     xml.write_text(f"""<?xml version="1.0" ?>
@@ -302,6 +397,7 @@ def test_swap_tags_default_and_parse(tmp_path):
         <swap-site>{SITE}</swap-site>
         <swap-cutoff>0.4</swap-cutoff>
         <swap-interval>1000</swap-interval>
+        <swap-ligand-atoms>name N1</swap-ligand-atoms>
     </integrator>
 </gamd>
 """)
@@ -309,6 +405,7 @@ def test_swap_tags_default_and_parse(tmp_path):
     assert parsed.integrator.swap_site == SITE
     assert parsed.integrator.swap_cutoff == 0.4 * unit.nanometer
     assert parsed.integrator.swap_interval == 1000
+    assert parsed.integrator.swap_ligand_atoms == "name N1"
 
     out = tmp_path / "round-trip.xml"
     parsed.serialize(str(out))
@@ -316,6 +413,7 @@ def test_swap_tags_default_and_parse(tmp_path):
     assert reparsed.integrator.swap_site == SITE
     assert reparsed.integrator.swap_cutoff == 0.4 * unit.nanometer
     assert reparsed.integrator.swap_interval == 1000
+    assert reparsed.integrator.swap_ligand_atoms == "name N1"
 
 
 def test_runner_swaps_and_logs(tmp_path):
