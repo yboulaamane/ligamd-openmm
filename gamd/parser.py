@@ -129,6 +129,9 @@ def parse_integrator_tag(tag):
                 elif sigma0_tag.tag == "secondary":
                     integrator_config.sigma0.secondary = assign_tag(
                         sigma0_tag, float, useunit=unit.kilocalories_per_mole)
+                elif sigma0_tag.tag == "tertiary":
+                    integrator_config.sigma0.tertiary = assign_tag(
+                        sigma0_tag, float, useunit=unit.kilocalories_per_mole)
                 else:
                     print("Warning: parameter in XML not found in sigma0 tag. "
                           "Spelling error?", sigma0_tag.tag)
@@ -151,6 +154,8 @@ def parse_integrator_tag(tag):
             integrator_config.swap_interval = assign_tag(integrator_tag, int)
         elif integrator_tag.tag == "swap-ligand-atoms":
             integrator_config.swap_ligand_atoms = assign_tag(integrator_tag, str)
+        elif integrator_tag.tag == "receptor":
+            integrator_config.receptor = assign_tag(integrator_tag, str)
         elif integrator_tag.tag == "pocket":
             integrator_config.pocket = assign_tag(integrator_tag, str)
         elif integrator_tag.tag == "pocket-cutoff":

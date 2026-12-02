@@ -83,7 +83,8 @@ class GamdLogger:
 
     def __init__(self, filename, mode, integrator, simulation,
                  first_boost_type, first_boost_group,
-                 second_boost_type, second_boost_group):
+                 second_boost_type, second_boost_group,
+                 third_boost_type=None, third_boost_group=None):
         """
         Parameters
         ----------
@@ -95,6 +96,9 @@ class GamdLogger:
         :param first_boost_group:  The group associated with the 1st boost type.  Empty double quoted string for total.
         :param second_boost_type:  The simple boost type to record (no dual types)
         :param second_boost_group: The group associated with the 2nd boost type.  Empty double quoted string for total.
+        :param third_boost_type:   Optional third boost (LiGaMD3). Its four values are
+                                   appended as columns 11-14, so columns 1-10 keep their meaning.
+        :param third_boost_group:  The group associated with the 3rd boost type.
 
         """
 
@@ -114,6 +118,8 @@ class GamdLogger:
         else:
             self.tracked_values.append(TrackedValue(first_boost_type, first_boost_group, integrator, simulation))
             self.tracked_values.append(TrackedValue(second_boost_type, second_boost_group, integrator, simulation))
+        if third_boost_type is not None:
+            self.tracked_values.append(TrackedValue(third_boost_type, third_boost_group, integrator, simulation))
 
     def __del__(self):
         self.gamdLog.close()
@@ -127,11 +133,25 @@ class GamdLogger:
         header_str = "# ntwx,total_nstep,Unboosted-{0}-Energy,Unboosted-{1}-Energy,{0}-Force-Weight,{1}-Force-Weight,{0}-Boost-Energy-Potential,{1}-Boost-Energy,{0}-Effective-Harmonic-Constant,{1}-Effective-Harmonic-Constant\n"
         header = header_str.format(self.tracked_values[0].get_boost_type().value,
                                    self.tracked_values[1].get_boost_type().value)
+        if len(self.tracked_values) == 3:
+            third = self.tracked_values[2].get_boost_type().value
+            header = header.rstrip("\n") + (",Unboosted-{0}-Energy,{0}-Force-Weight,{0}-Boost-Energy,"
+                                             "{0}-Effective-Harmonic-Constant\n").format(third)
         self.gamdLog.write(header)
 
     def mark_energies(self):
         for tracked_value in self.tracked_values:
             tracked_value.mark_energy()
+
+    def _third_columns(self):
+        if len(self.tracked_values) < 3:
+            return ""
+        third = self.tracked_values[2]
+        return "".join("\t" + value for value in (
+            third.get_reporting_starting_energy(),
+            third.get_reporting_force_scaling_factor(),
+            third.get_reporting_boost_potential(),
+            third.get_reporting_effective_harmonic_constant()))
 
     def write_to_gamd_log(self, step):
         first_energy = self.tracked_values[0].get_reporting_starting_energy()
@@ -154,7 +174,7 @@ class GamdLogger:
                            first_boost_potential + "\t" +
                            second_boost_potential + "\t" +
                            first_effective_harmonic_constant + "\t" +
-                           second_effective_harmonic_constant + "\n")
+                           second_effective_harmonic_constant + self._third_columns() + "\n")
         # Reweighting needs every line, and a job killed at its time limit would
         # otherwise lose whatever is still in the write buffer.
         self.gamdLog.flush()

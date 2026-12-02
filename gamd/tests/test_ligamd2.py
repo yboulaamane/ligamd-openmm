@@ -27,13 +27,14 @@ STEPS = dict(ntcmdprep=20, ntcmd=100, ntebprep=20, nteb=100, nstlim=300, ntave=2
 LIGAMD2 = ["ligamd2", "upper-ligamd2", "ligamd2-dual", "upper-ligamd2-dual", "mixed-ligamd2-dual"]
 
 
-def build_pocket_system(nonbonded_method=openmm.NonbondedForce.NoCutoff, n_copies=2):
+def build_pocket_system(nonbonded_method=openmm.NonbondedForce.NoCutoff, n_copies=2, solvent=False):
     """
     Protein chain of three 3-atom ALA residues (atoms 0-8, bonded N-CA-C-N-...)
     with every bond, angle and torsion along the chain and two CMAP terms;
     ligand copies of four atoms (bonds, angles, one torsion, a 1-4 pair).
     Copy 0 sits 0.40 nm from residue 0, 0.55 nm from residue 1 and farther
-    from residue 2; copy 1 is far from everything.
+    from residue 2; copy 1 is far from everything. solvent=True adds one
+    water (HOH) and one Cl- ion next to copy 0.
     """
     top = app.Topology()
     chain = top.addChain()
@@ -81,6 +82,25 @@ def build_pocket_system(nonbonded_method=openmm.NonbondedForce.NoCutoff, n_copie
             else:
                 pos.append([1.0 + 0.9 * copy + 0.13 * k, 0.5 + 0.08 * (k % 2), 0.5 + 0.06 * ((k // 2) % 2)])
         chain_terms(atoms)
+    if solvent:
+        O, H, Cl = (app.Element.getBySymbol(x) for x in ("O", "H", "Cl"))
+        res = top.addResidue("HOH", chain, id="400")
+        water = []
+        for name, el, q, xyz in (("O", O, -0.834, [0.75, 2.85, 2.0]), ("H1", H, 0.417, [0.85, 2.88, 2.0]),
+                                 ("H2", H, 0.417, [0.72, 2.95, 2.0])):
+            atom_list.append(top.addAtom(name, el, res))
+            system.addParticle(16.0 if el is O else 1.0)
+            nb.addParticle(q, 0.315 if el is O else 0.1, 0.64 if el is O else 0.0)
+            water.append(len(atom_list) - 1); pos.append(xyz)
+        for h in water[1:]:
+            bonds.addBond(water[0], h, 0.0957, 4.6e5); bond_pairs.append((water[0], h))
+            top.addBond(atom_list[water[0]], atom_list[h])
+        angles.addAngle(water[1], water[0], water[2], 1.82, 400.0)
+        res = top.addResidue("CL", chain, id="500")
+        atom_list.append(top.addAtom("CL", Cl, res))
+        system.addParticle(35.45)
+        nb.addParticle(-1.0, 0.44, 0.42)
+        pos.append([0.55, 2.0, 2.45])
     nb.createExceptionsFromBonds(bond_pairs, 0.8333, 0.5)
     nb.setNonbondedMethod(nonbonded_method)
     if nonbonded_method != openmm.NonbondedForce.NoCutoff:

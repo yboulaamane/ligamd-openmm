@@ -121,10 +121,20 @@ Set `<boost-type>` in the `<integrator>` block to one of:
 | `upper-ligamd-dual` | `upper-dual-ligand` | Ligand non-bonded energy + the remaining potential energy, upper bound (LiGaMD) |
 | `ligamd-dual-dihedral` | | Ligand non-bonded energy + all dihedrals, lower bound (older behaviour) |
 | `upper-ligamd-dual-dihedral` | | Ligand non-bonded energy + all dihedrals, upper bound (older behaviour) |
+| `mixed-ligamd-dual` | | As `ligamd-dual`, with the paper's thresholds: upper bound for the ligand boost, lower bound for the second boost |
+| `ligamd2`, `upper-ligamd2` | | LiGaMD2 selective boost only (ligand + pocket), lower / upper bound |
+| `ligamd2-dual`, `upper-ligamd2-dual` | | LiGaMD2: ligand + pocket essential energy + the remaining potential energy, both lower / both upper bound |
+| `mixed-ligamd2-dual` | | LiGaMD2 with the paper's thresholds: upper bound for the selective boost, lower bound for the second |
+| `ligamd3` | | LiGaMD3 triple boost with the paper's thresholds: ligand essential non-bonded (upper), remaining non-bonded (upper), all bonded (lower) |
+| `lower-ligamd3` | | LiGaMD3 with the lower bound for all three boosts |
 
 The dual modes follow the LiGaMD paper (Miao et al., *J. Chem. Theory Comput.* 2020, 16, 5526): the first boost acts on the bound ligand's non-bonded energy and the second on "the total system potential energy other than the non-bonded potential energy of the bound ligand". The ligand boost speeds up dissociation; the second boost speeds up the rest of the system, which is what lets free ligand copies rebind.
 
 Before this change, `ligamd-dual` and `upper-ligamd-dual` put the second boost on torsions only, which is standard GaMD dual boost rather than LiGaMD and leaves rebinding largely unaccelerated. To reproduce a run made with that version, use the matching `-dihedral` boost type.
+
+The LiGaMD, LiGaMD2 and LiGaMD3 papers all set the selective (ligand) boost to the **upper** bound; the LiGaMD paper reports that with a lower-bound ligand boost the ligand stayed bound. `ligamd-dual` and `ligamd2-dual` use the lower bound for both boosts; use the `mixed-` types, or `ligamd3`, to match the papers.
+
+LiGaMD2 and LiGaMD3 are described in [LiGaMD2: pocket boost](#ligamd2-pocket-boost) and [LiGaMD3: triple boost](#ligamd3-triple-boost).
 
 ### 2. Select the ligand with `<timask1>`
 
@@ -308,6 +318,47 @@ Without `<swap-site>`, or with a single copy, nothing is swapped. A multi-copy r
 | `<swap-interval>` | `500` | Steps between checks |
 | `<swap-ligand-atoms>` | every ligand atom | MDTraj selection applied within each copy: the ligand atoms whose distance to the site decides "bound" |
 
+### LiGaMD2: pocket boost
+
+LiGaMD2 (Wang & Miao, *J. Chem. Theory Comput.* 2023, 19, 733) is meant for ligands in closed or buried pockets, where weakening the ligand's interactions alone still leaves it trapped. Its selective boost acts on the "ligand essential potential energy" (Eq. 5 of the paper). With S = bound ligand copy 0 + the binding-pocket residues:
+
+- every non-bonded pair with at least one atom in S: ligand–ligand, pocket–pocket, ligand–pocket, and both with the rest of the protein and the solvent, 1-4 pairs included;
+- the bonds, angles, torsions and CMAP terms whose atoms all lie in S, including the ligand's own.
+
+Bonded terms that cross the pocket boundary stay with the rest of the potential, which gets the second boost.
+
+| Tag | Default | Meaning |
+|---|---|---|
+| `<pocket>` | none | MDTraj selection of the pocket; whole residues are used |
+| `<pocket-cutoff>` | `0.5` | Without `<pocket>`: protein residues with any atom within this distance (nm) of copy 0 in the input coordinates (the paper's 5 Å) |
+
+The pocket is chosen once, from the input coordinates, and stays fixed; the log lists its residues. The automatic choice takes protein residues only. To boost a cofactor that lines the pocket, such as a heme, list it explicitly, e.g. `<pocket>resname HEM or (protein and resid 104 to 120)</pocket>` with your topology's names and numbering.
+
+In the paper's runs the thresholds were upper bound for the selective boost and lower bound for the second (`mixed-ligamd2-dual`), with (σ0P, σ0D) = (7.0–9.0, 6.0) kcal/mol. Multiple ligand copies and `<swap-site>` work as for LiGaMD; the pocket stays fixed and the boost follows the bound copy.
+
+**How it is computed.** The non-bonded part uses the same +E (group 1) / −E (group 0) pair as LiGaMD, so the main `NonbondedForce` and PME are untouched. The 1-4 pairs touching S and the bonded terms inside S are moved out of their forces into `LiGaMDEssential*` forces in group 1. The total potential energy is unchanged; `state-data.log` shows the moved terms under those names.
+
+### LiGaMD3: triple boost
+
+LiGaMD3 (Wang & Miao, *J. Chem. Theory Comput.* 2024, 20, 5829) splits the potential into three boosted parts:
+
+| Group | Energy | Paper | `ligamd3` threshold | sigma0 tag |
+|---|---|---|---|---|
+| 1 | Ligand essential non-bonded energy: copy 0 with itself and with the receptor (V_LL,nb + V_PL,nb) | Eq. 5 | upper | `<primary>` |
+| 0 | Remaining non-bonded energy, including PME and the ligand's interactions with water, ions and other copies | Eq. 9 | upper | `<secondary>` |
+| 2 | All bonded energy: bonds, angles, torsions, CMAP | Eq. 11 | lower | `<tertiary>` |
+
+The paper used (σ0P, σ0D, σ0B) = (2.0, 6.0, 6.0) kcal/mol.
+
+| Tag | Default | Meaning |
+|---|---|---|
+| `<receptor>` | every residue that is not water, a free ion (single atom, no bonds) or a ligand copy | MDTraj selection of the "protein" P in V_PL. The default includes cofactors, e.g. an MCPB heme with its bonded iron; free ions, including a structural Ca2+ without bonds, are left out |
+| `<sigma0><tertiary>` | `6.0` | Upper limit of the bonded boost's standard deviation, kcal/mol |
+
+1-4 pairs are non-bonded exceptions in OpenMM and belong to group 0.
+
+**`gamd.log` for LiGaMD3.** Columns 1–10 are as for the dual modes (`NonBonded` = ligand boost, `Dihedral` = remaining non-bonded boost). Four columns are appended for the bonded boost: 11 unboosted bonded energy, 12 its force weight, 13 its boost energy, 14 its effective harmonic constant. The total boost of a frame is columns 7 + 8 + 13; give that sum to PyReweighting.
+
 ---
 
 ## Important Options
@@ -332,6 +383,9 @@ The following GaMD boost types are implemented (upper and lower bound versions):
 - `ligamd` (Ligand-specific non-bonded boost)
 - `ligamd-dual` (Ligand non-bonded + remaining potential energy boost, with multi-copy swapping)
 - `ligamd-dual-dihedral` (Ligand non-bonded + dihedral boost; the previous `ligamd-dual`)
+- `mixed-ligamd-dual` (LiGaMD with the paper's upper/lower thresholds)
+- `ligamd2`, `ligamd2-dual`, `mixed-ligamd2-dual` (LiGaMD2: ligand + binding-pocket selective boost)
+- `ligamd3`, `lower-ligamd3` (LiGaMD3: ligand, remaining non-bonded and bonded triple boost)
 
 ---
 
@@ -381,3 +435,13 @@ Journal of Physical Chemistry B, 126(31): 5810–5820.
 **Miao, Y., et al. (2020)**  
 *Ligand Gaussian accelerated molecular dynamics (LiGaMD): Characterization of ligand binding thermodynamics and kinetics.*  
 Journal of Chemical Theory and Computation, 16(9): 5526–5547.
+
+If you use the LiGaMD2 or LiGaMD3 boost types, also cite:
+
+**Wang, J. and Miao, Y. (2023)**  
+*Ligand Gaussian accelerated molecular dynamics 2 (LiGaMD2): Improved calculations of ligand binding thermodynamics and kinetics with closed protein pocket.*  
+Journal of Chemical Theory and Computation, 19(3): 733–745.
+
+**Wang, J. and Miao, Y. (2024)**  
+*Ligand Gaussian accelerated Molecular Dynamics 3 (LiGaMD3): Improved calculations of binding thermodynamics and kinetics of both small molecules and flexible peptides.*  
+Journal of Chemical Theory and Computation, 20(14): 5829–5841.

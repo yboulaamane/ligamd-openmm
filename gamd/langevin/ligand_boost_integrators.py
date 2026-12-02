@@ -129,3 +129,57 @@ class MixedBoundDualLigandIntegrator(DualLigandBoostIntegrator):
     def _calculate_threshold_energy_and_effective_harmonic_constant(self, compute_type):
         super()._mixed_bound_calculate_threshold_energy_and_effective_harmonic_constant(
             compute_type, upper_group_ids={1})
+
+
+class TripleLigandBoostIntegrator(GroupBoostIntegrator, ABC):
+    """
+    LiGaMD3 (Wang & Miao, JCTC 2024, 20, 5829): three boosts.
+      group 1 "NonBonded": the ligand's essential non-bonded energy (L-L, receptor-L)
+      group 0 "Dihedral":  the remaining non-bonded energy (labels reuse the dual names
+                           so gamd.log columns 1-10 keep their meaning)
+      group 2 "Bonded":    all bonded terms of the system
+    """
+    def __init__(self, dt, ntcmdprep, ntcmd, ntebprep, nteb, nstlim, ntave,
+                 sigma0_ligand, sigma0_nonbonded, sigma0_bonded, collision_rate,
+                 temperature, restart_filename):
+        group_dict = {1: "NonBonded", 0: "Dihedral", 2: BoostType.BONDED.value}
+        super(TripleLigandBoostIntegrator, self).__init__(group_dict,
+                                                          BoostType.DUAL_NON_BONDED_DIHEDRAL,
+                                                          BoostMethod.GROUPS,
+                                                          dt, ntcmdprep, ntcmd,
+                                                          ntebprep, nteb, nstlim,
+                                                          ntave, collision_rate,
+                                                          temperature,
+                                                          restart_filename)
+        self.addGlobalVariable("sigma0_NonBonded", sigma0_ligand)
+        self.addGlobalVariable("sigma0_Dihedral", sigma0_nonbonded)
+        self.addGlobalVariable("sigma0_" + BoostType.BONDED.value, sigma0_bonded)
+
+
+class _TripleWithBounds(TripleLigandBoostIntegrator):
+    UPPER_GROUPS = frozenset()
+
+    def __init__(self, dt=2.0 * unit.femtoseconds, ntcmdprep=200000, ntcmd=1000000,
+                 ntebprep=200000, nteb=1000000, nstlim=3000000, ntave=50000,
+                 sigma0p=6.0 * unit.kilocalories_per_mole,
+                 sigma0d=6.0 * unit.kilocalories_per_mole,
+                 sigma0b=6.0 * unit.kilocalories_per_mole,
+                 collision_rate=1.0 / unit.picoseconds,
+                 temperature=298.15 * unit.kelvin, restart_filename=None):
+        super().__init__(dt, ntcmdprep, ntcmd, ntebprep, nteb, nstlim, ntave,
+                         sigma0p, sigma0d, sigma0b, collision_rate, temperature, restart_filename)
+
+    def _calculate_threshold_energy_and_effective_harmonic_constant(self, compute_type):
+        super()._mixed_bound_calculate_threshold_energy_and_effective_harmonic_constant(
+            compute_type, upper_group_ids=set(self.UPPER_GROUPS))
+
+
+class PaperBoundTripleLigandIntegrator(_TripleWithBounds):
+    """The LiGaMD3 paper's setting: upper bound for the ligand and remaining
+    non-bonded boosts, lower bound for the bonded boost."""
+    UPPER_GROUPS = frozenset({1, 0})
+
+
+class LowerBoundTripleLigandIntegrator(_TripleWithBounds):
+    """Lower bound (E = Vmax) for all three boosts."""
+    UPPER_GROUPS = frozenset()

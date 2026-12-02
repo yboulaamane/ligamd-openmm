@@ -13,7 +13,8 @@ import warnings
 from gamd import parser
 from gamd.integrator_factory import *
 from gamd.integrator_factory import (ESSENTIAL_FORCE_PREFIX, LIGAND_FORCE_NAME,
-                                     is_ligamd_boost_type, is_ligamd2_boost_type)
+                                     is_ligamd_boost_type, is_ligamd2_boost_type,
+                                     is_ligamd3_boost_type)
 from gamd.ligand_swap import (LigandCopySwapper, group_ligand_copies,
                               minimum_image_distance, select_probe_atoms)
 import numpy as np
@@ -36,15 +37,16 @@ def _main_nonbonded_force(system):
     raise Exception("LiGaMD Error: System does not have a NonbondedForce.")
 
 
-def _add_boosted_nonbonded(system, boosted_atoms):
+def _add_boosted_nonbonded(system, boosted_atoms, partner_atoms=None):
     """
-    Add the non-bonded interaction energy of `boosted_atoms` (every pair with
-    at least one atom in the set, each pair once, excluding the main force's
-    exception pairs) as +E in group 1 and -E in group 0. The main
+    Add the non-bonded interaction energy between `boosted_atoms` and
+    `partner_atoms` (default: every atom), each pair once and excluding the
+    main force's exception pairs, as +E in group 1 and -E in group 0. The main
     NonbondedForce is left untouched, so the total potential is unchanged.
     """
     boosted_set = set(int(i) for i in boosted_atoms)
-    all_indices = set(range(system.getNumParticles()))
+    all_indices = (set(range(system.getNumParticles())) if partner_atoms is None
+                   else set(int(i) for i in partner_atoms) | boosted_set)
     nb_force = _main_nonbonded_force(system)
 
     # E_L uses the direct-space Coulomb kernel of the main force's method, so the
@@ -138,6 +140,58 @@ def separate_ligand_interactions(system, topology, timask1):
     print(f"LiGaMD: Exposed nonbonded energy of {len(ligand_indices)} ligand atoms "
           f"(copy 0 of {len(copies)}) as Force Group 1.")
     return system
+
+
+def select_receptor_atoms(topology, copies, selection=None):
+    """
+    LiGaMD3 receptor atoms. With `selection` (MDTraj), those atoms minus the
+    ligand copies. Otherwise every residue that is not water, not a free ion
+    (a single-atom residue with no bonds) and not a ligand copy: protein plus
+    cofactors, e.g. a heme split into MCPB residues including its bonded iron.
+    """
+    md_top = mdtraj.Topology.from_openmm(topology)
+    ligand_atoms = {i for c in copies for i in c}
+    if selection is not None:
+        atoms = [int(i) for i in md_top.select(selection) if int(i) not in ligand_atoms]
+        if not atoms:
+            raise ValueError(f"LiGaMD3 Error: receptor selection '{selection}' matches no "
+                             "atoms outside the ligand copies.")
+        return atoms
+    bonded = set()
+    for a, b in md_top.bonds:
+        bonded.update((a.index, b.index))
+    atoms = []
+    for residue in md_top.residues:
+        if residue.is_water:
+            continue
+        if residue.n_atoms == 1 and residue.atom(0).index not in bonded:
+            continue   # free ion
+        atoms.extend(a.index for a in residue.atoms if a.index not in ligand_atoms)
+    if not atoms:
+        raise ValueError("LiGaMD3 Error: no receptor atoms found; set <receptor>.")
+    return atoms
+
+
+def separate_ligamd3_interactions(system, topology, timask1, receptor=None):
+    """
+    LiGaMD3 (Wang & Miao, JCTC 2024, 20, 5829), Eq. 5: the selectively boosted
+    energy is the ligand's essential non-bonded energy V_L = V_LL,nb + V_PL,nb,
+    i.e. bound copy 0 with itself and with the receptor. Its interactions with
+    water, ions and the other ligand copies (V_LE) belong to the remaining
+    non-bonded energy V_D (group 0, second boost). Bonded terms go to group 2
+    (third boost); see integrator_factory.set_ligamd3_groups.
+
+    Returns the receptor atom indices.
+    """
+    print(f"LiGaMD3: Isolating ligand atoms using mask: {timask1}")
+    copies = group_ligand_copies(topology, timask1)
+    receptor_atoms = select_receptor_atoms(topology, copies, receptor)
+    _add_boosted_nonbonded(system, copies[0], receptor_atoms)
+    how = f"selection '{receptor}'" if receptor is not None else "all but water, free ions and ligand copies"
+    print(f"LiGaMD3: ligand essential non-bonded energy = copy 0 ({len(copies[0])} atoms, of "
+          f"{len(copies)} copies) with itself and {len(receptor_atoms)} receptor atoms ({how}) "
+          "as Force Group 1.")
+    return receptor_atoms
 
 
 def _positions_nm(positions):
@@ -358,6 +412,8 @@ class GamdSimulation:
         self.second_boost_group = None
         self.first_boost_type = None
         self.second_boost_type = None
+        self.third_boost_group = None
+        self.third_boost_type = None
         self.topology = None
         self.positions = None
         self.box_vectors = None
@@ -365,6 +421,7 @@ class GamdSimulation:
         self.device_index = 0
         self.ligand_swapper = None
         self.pocket_residues = None
+        self.receptor_atoms = None
 
 
 class GamdSimulationFactory:
@@ -473,7 +530,13 @@ class GamdSimulationFactory:
             if not hasattr(config.integrator, "timask1") or config.integrator.timask1 is None:
                 raise Exception("LiGaMD Error: 'timask1' must be defined in the XML integrator section.")
             
-            if is_ligamd2_boost_type(boost_type):
+            if is_ligamd3_boost_type(boost_type):
+                gamdSimulation.receptor_atoms = separate_ligamd3_interactions(
+                    gamdSimulation.system,
+                    gamdSimulation.topology,
+                    config.integrator.timask1,
+                    config.integrator.receptor)
+            elif is_ligamd2_boost_type(boost_type):
                 gamdSimulation.pocket_residues = separate_ligand_essential_energy(
                     gamdSimulation.system,
                     gamdSimulation.topology,
@@ -510,12 +573,15 @@ class GamdSimulationFactory:
                 config.integrator.number_of_steps.total_simulation_length,
                 config.integrator.number_of_steps.averaging_window_interval,
                 sigma0p=config.integrator.sigma0.primary,
-                sigma0d=config.integrator.sigma0.secondary)
-            
+                sigma0d=config.integrator.sigma0.secondary,
+                sigma0b=config.integrator.sigma0.tertiary)
+
             [gamdSimulation.first_boost_group,
              gamdSimulation.second_boost_group,
              integrator, gamdSimulation.first_boost_type,
-             gamdSimulation.second_boost_type] = result
+             gamdSimulation.second_boost_type] = result[:5]
+            if len(result) == 7:   # LiGaMD3 third boost
+                gamdSimulation.third_boost_group, gamdSimulation.third_boost_type = result[5:]
             
             integrator.setRandomNumberSeed(config.integrator.random_seed)
             integrator.setFriction(config.integrator.friction_coefficient)

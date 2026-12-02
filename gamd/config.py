@@ -60,11 +60,13 @@ class IntegratorSigmaConfig:
     def __init__(self):
         self.primary = 6.0 * unit.kilocalories_per_mole
         self.secondary = 6.0 * unit.kilocalories_per_mole
+        self.tertiary = 6.0 * unit.kilocalories_per_mole  # LiGaMD3 bonded boost
         return
 
     def serialize(self, root):
         assign_tag(root, "primary", self.primary.value_in_unit(unit.kilocalories_per_mole))
         assign_tag(root, "secondary", self.secondary.value_in_unit(unit.kilocalories_per_mole))
+        assign_tag(root, "tertiary", self.tertiary.value_in_unit(unit.kilocalories_per_mole))
         return
 
 
@@ -115,6 +117,9 @@ class IntegratorConfig:
         # within pocket_cutoff of ligand copy 0 in the input coordinates.
         self.pocket = None
         self.pocket_cutoff = 0.5 * unit.nanometer
+        # LiGaMD3 receptor (MDTraj selection); default: every residue that is
+        # not water, a single-atom ion or a ligand copy.
+        self.receptor = None
         return
 
     def serialize(self, root):
@@ -137,6 +142,8 @@ class IntegratorConfig:
                 assign_tag(root, "swap-ligand-atoms", self.swap_ligand_atoms)
         if self.pocket is not None:
             assign_tag(root, "pocket", self.pocket)
+        if self.receptor is not None:
+            assign_tag(root, "receptor", self.receptor)
         if "ligamd2" in str(self.boost_type):
             assign_tag(root, "pocket-cutoff", self.pocket_cutoff.value_in_unit(unit.nanometer))
         return
