@@ -34,6 +34,7 @@ class BoostType(Enum):
     DUAL_TOTAL_DIHEDRAL = "DualTotalDihedral"
     NON_BONDED = "NonBonded"
     DUAL_NON_BONDED_DIHEDRAL = "DualNonBondedDihedral"
+    BONDED = "Bonded"   # LiGaMD3 third boost: all bonded terms
 
 
 class BoostMethod(Enum):

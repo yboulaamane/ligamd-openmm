@@ -694,6 +694,57 @@ class GroupBoostIntegrator(GamdLangevinIntegrator, ABC):
 
         return
 
+    def _upper_bound_for_group(self, group_id):
+        """Upper-bound threshold (E = Vmin + 1/k) for one group, falling back
+        to the lower bound when k0'' is outside (0, 1], as in
+        _upper_bound_calculate_threshold_energy_and_effective_harmonic_constant."""
+        group_name = self.get_group_dict()[group_id]
+        g = ComputeType.GROUP
+        self.add_compute_global_by_name("k0", "1.0", [], g, group_id)
+        self.add_compute_global_by_name(
+            "energy_scale", "max(max(abs({0}), abs({1})), max(abs({2}), 1.0))",
+            ["Vmax", "Vmin", "Vavg"], g, group_id)
+        self.add_compute_global_by_name("sigma_threshold", "0.001 * {0}", ["energy_scale"], g, group_id)
+        self.add_compute_global_by_name("energy_diff_threshold", "0.001 * {0}", ["energy_scale"], g, group_id)
+        self.add_compute_global_by_name(
+            "k0doubleprime",
+            "select(step({1} - {5}) * step(abs({2} - {3}) - {6}) * step(abs({4} - {3}) - {6}), "
+            "(1 - {0}/{1}) * ({2} - {3})/({4} - {3}), 0)",
+            ["sigma0", "sigmaV", "Vmax", "Vmin", "Vavg", "sigma_threshold", "energy_diff_threshold"],
+            g, group_id)
+        self.add_compute_global_by_name("k0", "{0}", ["k0doubleprime"], g, group_id)
+        self.add_compute_global_by_name(
+            "threshold_energy", "select({2}, {0} + ({1} - {0})/{2}, {1})", ["Vmin", "Vmax", "k0"],
+            g, group_id)
+        self.add_compute_global_by_name(
+            "k0doubleprime_window", "(-{0}) * (1 - {0})", ["k0doubleprime"], g, group_id)
+        self.beginIfBlock(self._append_group_name("k0doubleprime_window", group_name) + " >= 0.0")
+        self.calculate_common_threshold_energy_and_effective_harmonic_constant(g, group_id)
+        self.endBlock()
+        self.add_compute_global_by_name("k", "select({1} - {2}, {0}/({1} - {2}), 0)",
+                                        ["k0", "Vmax", "Vmin"], g, group_id)
+
+    def _mixed_bound_calculate_threshold_energy_and_effective_harmonic_constant(
+            self, compute_type, upper_group_ids):
+        """
+        Threshold per group: the upper bound for groups in upper_group_ids, the
+        lower bound (E = Vmax) for the others. LiGaMD and LiGaMD2 (Miao et al.
+        2020; Wang & Miao 2023) use the upper bound for the selective boost and
+        the lower bound for the second boost.
+        """
+        if compute_type != ComputeType.GROUP:
+            raise ValueError("Mixed threshold bounds need a group boost.")
+        for group_id in self.get_group_dict():
+            if group_id in upper_group_ids:
+                self._upper_bound_for_group(group_id)
+            else:
+                self.calculate_common_threshold_energy_and_effective_harmonic_constant(
+                    ComputeType.GROUP, group_id)
+                self.add_compute_global_by_name(
+                    "k", "select({1} - {2}, {0}/({1} - {2}), 0)", ["k0", "Vmax", "Vmin"],
+                    ComputeType.GROUP, group_id)
+        return
+
     def _lower_bound_calculate_threshold_energy_and_effective_harmonic_constant(
             self, compute_type):
 

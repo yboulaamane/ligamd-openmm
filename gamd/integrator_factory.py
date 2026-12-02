@@ -23,7 +23,8 @@ from gamd.langevin.total_boost_integrators import UpperBoundIntegrator as TotalB
 
 # --- NEW LiGaMD IMPORTS ---
 from gamd.langevin.ligand_boost_integrators import (
-    LowerBoundLigandIntegrator, LowerBoundDualLigandIntegrator,
+    LowerBoundLigandIntegrator, LowerBoundDualLigandIntegrator, MixedBoundDualLigandIntegrator,
+    PaperBoundTripleLigandIntegrator, LowerBoundTripleLigandIntegrator,
     UpperBoundLigandIntegrator, UpperBoundDualLigandIntegrator)
 # --------------------------
 
@@ -192,6 +193,9 @@ def create_upper_dual_non_bonded_dihederal_boost_integrator(system, temperature,
 # (group 2), which is standard GaMD dual boost rather than LiGaMD.
 
 LIGAND_FORCE_NAME = "LiGaMDBoundLigandInteraction"
+# LiGaMD2 also moves bonded terms and 1-4 pairs of the ligand and pocket into
+# group 1, in forces whose names start with this prefix.
+ESSENTIAL_FORCE_PREFIX = "LiGaMDEssential"
 LIGAND_GROUP = 1
 REMAINDER_GROUP = 0
 DIHEDRAL_GROUP = 2
@@ -202,16 +206,69 @@ def is_ligamd_boost_type(boost_type_str):
     return "ligamd" in boost_type_str or "ligand" in boost_type_str
 
 
-def set_ligamd_groups(system):
+def is_ligamd2_boost_type(boost_type_str):
+    """True for the LiGaMD2 types, whose selective boost also covers the pocket."""
+    return "ligamd2" in boost_type_str
+
+
+def is_ligamd3_boost_type(boost_type_str):
+    """True for the LiGaMD3 triple-boost types."""
+    return "ligamd3" in boost_type_str
+
+
+BONDED_GROUP = 2
+BONDED_FORCE_CLASSES = ("HarmonicBondForce", "HarmonicAngleForce", "PeriodicTorsionForce",
+                        "RBTorsionForce", "CMAPTorsionForce", "CustomBondForce",
+                        "CustomAngleForce", "CustomTorsionForce", "CustomCompoundBondForce")
+
+
+def set_ligamd3_groups(system):
     """
-    Put the bound ligand's +E_L force in group 1 and every other force in
-    group 0. Group 0 is then the remaining potential energy. Forces left in any
-    other group would be dropped from the dynamics, because the group-boost
-    integrators only apply group 0 and the boosted groups.
+    LiGaMD3 groups: the ligand's essential non-bonded force in group 1, every
+    bonded force in group 2, and the rest (NonbondedForce with PME, the -E_L
+    cancel term, barostat, ...) in group 0, the remaining non-bonded energy.
     """
     found = False
     for force in system.getForces():
         if force.getName() == LIGAND_FORCE_NAME:
+            force.setForceGroup(LIGAND_GROUP)
+            found = True
+        elif force.__class__.__name__ in BONDED_FORCE_CLASSES:
+            force.setForceGroup(BONDED_GROUP)
+        else:
+            force.setForceGroup(REMAINDER_GROUP)
+    if not found:
+        raise ValueError("LiGaMD3 Error: the system has no bound-ligand force. "
+                         "Call separate_ligamd3_interactions() before building "
+                         "a LiGaMD3 integrator.")
+
+
+def create_triple_ligand_boost_integrator(integrator_class, system, temperature, dt, ntcmdprep, ntcmd,
+                                          ntebprep, nteb, nstlim, ntave, sigma0p, sigma0d, sigma0b):
+    set_ligamd3_groups(system)
+    integrator = integrator_class(dt=dt, ntcmdprep=ntcmdprep, ntcmd=ntcmd, ntebprep=ntebprep,
+                                  nteb=nteb, nstlim=nstlim, ntave=ntave, sigma0p=sigma0p,
+                                  sigma0d=sigma0d, sigma0b=sigma0b, temperature=temperature)
+    return [LIGAND_GROUP, REMAINDER_GROUP, integrator]
+
+
+def is_boosted_force_name(name):
+    """Forces that make up the selectively boosted energy (group 1)."""
+    return name == LIGAND_FORCE_NAME or name.startswith(ESSENTIAL_FORCE_PREFIX)
+
+
+def set_ligamd_groups(system):
+    """
+    Put the selectively boosted forces in group 1 (LiGaMD: the bound ligand's
+    +E_L; LiGaMD2: also the moved bonded and 1-4 terms of ligand and pocket) and
+    every other force in group 0. Group 0 is then the remaining potential
+    energy. Forces left in any other group would be dropped from the dynamics,
+    because the group-boost integrators only apply group 0 and the boosted
+    groups.
+    """
+    found = False
+    for force in system.getForces():
+        if is_boosted_force_name(force.getName()):
             force.setForceGroup(LIGAND_GROUP)
             found = True
         else:
@@ -261,6 +318,15 @@ def create_lower_dual_ligand_boost_integrator(system, temperature, dt, ntcmdprep
                                                 sigma0p, sigma0d, dihedral_only)
 
 
+def create_mixed_dual_ligand_boost_integrator(system, temperature, dt, ntcmdprep, ntcmd, ntebprep, nteb, nstlim,
+                                              ntave, sigma0p, sigma0d):
+    """Upper-bound threshold on the selective boost (group 1), lower bound on
+    the second boost (group 0), as in the LiGaMD and LiGaMD2 papers."""
+    return _create_dual_ligand_boost_integrator(MixedBoundDualLigandIntegrator, system, temperature, dt,
+                                                ntcmdprep, ntcmd, ntebprep, nteb, nstlim, ntave,
+                                                sigma0p, sigma0d, False)
+
+
 def create_upper_dual_ligand_boost_integrator(system, temperature, dt, ntcmdprep, ntcmd, ntebprep, nteb, nstlim,
                                               ntave, sigma0p, sigma0d, dihedral_only=False):
     """Upper-bound version of create_lower_dual_ligand_boost_integrator."""
@@ -277,7 +343,13 @@ class GamdIntegratorFactory:
 
     @staticmethod
     def get_integrator(boost_type_str, system, temperature, dt, ntcmdprep, ntcmd, ntebprep, nteb, nstlim, ntave,
-                       sigma0p=6.0 * unit.kilocalories_per_mole, sigma0d=6.0 * unit.kilocalories_per_mole):
+                       sigma0p=6.0 * unit.kilocalories_per_mole, sigma0d=6.0 * unit.kilocalories_per_mole,
+                       sigma0b=6.0 * unit.kilocalories_per_mole):
+        """
+        Returns [first_group, second_group, integrator, first_boost_type,
+        second_boost_type], plus [third_group, third_boost_type] for the
+        LiGaMD3 triple-boost types.
+        """
         
         # LiGaMD types assign their own groups (see set_ligamd_groups), keeping
         # the bound-ligand force that gamdSimulation.py added in group 1.
@@ -331,34 +403,49 @@ class GamdIntegratorFactory:
             second_boost_type = BoostType.DIHEDRAL
 
         # --- NEW LOGIC FOR LIGAMD ---
-        elif boost_type_str in ["ligamd", "lower-ligand"]:
+        elif boost_type_str in ["ligamd", "lower-ligand", "ligamd2"]:
             result = create_lower_ligand_boost_integrator(system, temperature, dt, ntcmdprep, ntcmd,
                                                           ntebprep, nteb, nstlim, ntave, sigma0p)
             first_boost_type = BoostType.NON_BONDED # Repurposed as "Ligand"
             second_boost_type = BoostType.TOTAL # Unused placeholder
 
         elif boost_type_str in ["ligamd-dual", "lower-dual-ligand",
-                                "ligamd-dual-dihedral"]:
+                                "ligamd-dual-dihedral", "ligamd2-dual"]:
             result = create_lower_dual_ligand_boost_integrator(
                 system, temperature, dt, ntcmdprep, ntcmd, ntebprep, nteb, nstlim, ntave, sigma0p, sigma0d,
                 dihedral_only=boost_type_str.endswith("-dihedral"))
             first_boost_type = BoostType.NON_BONDED  # bound ligand
             second_boost_type = BoostType.DIHEDRAL   # remaining potential (group 0), or torsions for -dihedral
 
-        elif boost_type_str in ["upper-ligamd", "upper-ligand"]:
+        elif boost_type_str in ["mixed-ligamd-dual", "mixed-ligamd2-dual"]:
+            result = create_mixed_dual_ligand_boost_integrator(
+                system, temperature, dt, ntcmdprep, ntcmd, ntebprep, nteb, nstlim, ntave, sigma0p, sigma0d)
+            first_boost_type = BoostType.NON_BONDED  # selective boost, upper bound
+            second_boost_type = BoostType.DIHEDRAL   # remaining potential (group 0), lower bound
+
+        elif boost_type_str in ["upper-ligamd", "upper-ligand", "upper-ligamd2"]:
             result = create_upper_ligand_boost_integrator(system, temperature, dt, ntcmdprep, ntcmd,
                                                           ntebprep, nteb, nstlim, ntave, sigma0p)
             first_boost_type = BoostType.NON_BONDED
             second_boost_type = BoostType.TOTAL
 
         elif boost_type_str in ["upper-ligamd-dual", "upper-dual-ligand",
-                                "upper-ligamd-dual-dihedral"]:
+                                "upper-ligamd-dual-dihedral", "upper-ligamd2-dual"]:
             result = create_upper_dual_ligand_boost_integrator(
                 system, temperature, dt, ntcmdprep, ntcmd, ntebprep, nteb, nstlim, ntave, sigma0p, sigma0d,
                 dihedral_only=boost_type_str.endswith("-dihedral"))
             first_boost_type = BoostType.NON_BONDED
             second_boost_type = BoostType.DIHEDRAL
         # ----------------------------
+
+        elif boost_type_str in ["ligamd3", "lower-ligamd3"]:
+            integrator_class = (PaperBoundTripleLigandIntegrator if boost_type_str == "ligamd3"
+                                else LowerBoundTripleLigandIntegrator)
+            result = create_triple_ligand_boost_integrator(
+                integrator_class, system, temperature, dt, ntcmdprep, ntcmd, ntebprep, nteb, nstlim,
+                ntave, sigma0p, sigma0d, sigma0b)
+            result += [BoostType.NON_BONDED, BoostType.DIHEDRAL, BONDED_GROUP, BoostType.BONDED]
+            return result
 
         else:
             raise ValueError("Invalid boost_type_str passed to GamdIntegratorFactory.getIntegrator.")

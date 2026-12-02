@@ -12,9 +12,12 @@ import warnings
 
 from gamd import parser
 from gamd.integrator_factory import *
-from gamd.integrator_factory import LIGAND_FORCE_NAME, is_ligamd_boost_type
+from gamd.integrator_factory import (ESSENTIAL_FORCE_PREFIX, LIGAND_FORCE_NAME,
+                                     is_ligamd_boost_type, is_ligamd2_boost_type,
+                                     is_ligamd3_boost_type)
 from gamd.ligand_swap import (LigandCopySwapper, group_ligand_copies,
-                              select_probe_atoms)
+                              minimum_image_distance, select_probe_atoms)
+import numpy as np
 
 def load_pdb_positions_and_box_vectors(pdb_coords_filename, need_box):
     try:
@@ -27,36 +30,24 @@ def load_pdb_positions_and_box_vectors(pdb_coords_filename, need_box):
     return positions, pdb_parmed.box_vectors
 
 
-def separate_ligand_interactions(system, topology, timask1):
-    """
-    Expose the bound ligand's nonbonded interaction energy E_L (its atoms with
-    every atom) as Force Group 1 so it can be boosted.
-
-    timask1 may match several copies of the ligand, one residue each. Only
-    copy 0, the first matched residue, is the bound ligand and enters E_L; the
-    other copies stay in the main NonbondedForce like any other molecule, in
-    group 0. LigandCopySwapper keeps the bound molecule in the copy-0 slot.
-
-    The main NonbondedForce is left untouched for every copy, so the unboosted
-    potential is exactly the original one (including PME reciprocal space).
-    E_L is added in group 1 and the same term with opposite sign is added in
-    group 0; the two cancel in the total energy. Group 0 is therefore the
-    remaining potential energy, which the LiGaMD dual boost boosts second.
-    """
-    print(f"LiGaMD: Isolating ligand atoms using mask: {timask1}")
-
-    copies = group_ligand_copies(topology, timask1)
-    ligand_indices = copies[0]
-    ligand_set = set(ligand_indices)
-    all_indices = set(range(system.getNumParticles()))
-
-    nb_force = None
+def _main_nonbonded_force(system):
     for force in system.getForces():
         if isinstance(force, openmm.NonbondedForce):
-            nb_force = force
-            break
-    if nb_force is None:
-        raise Exception("LiGaMD Error: System does not have a NonbondedForce.")
+            return force
+    raise Exception("LiGaMD Error: System does not have a NonbondedForce.")
+
+
+def _add_boosted_nonbonded(system, boosted_atoms, partner_atoms=None):
+    """
+    Add the non-bonded interaction energy between `boosted_atoms` and
+    `partner_atoms` (default: every atom), each pair once and excluding the
+    main force's exception pairs, as +E in group 1 and -E in group 0. The main
+    NonbondedForce is left untouched, so the total potential is unchanged.
+    """
+    boosted_set = set(int(i) for i in boosted_atoms)
+    all_indices = (set(range(system.getNumParticles())) if partner_atoms is None
+                   else set(int(i) for i in partner_atoms) | boosted_set)
+    nb_force = _main_nonbonded_force(system)
 
     # E_L uses the direct-space Coulomb kernel of the main force's method, so the
     # boosted energy tracks what NonbondedForce computes. A CustomNonbondedForce
@@ -105,7 +96,7 @@ def separate_ligand_interactions(system, topology, timask1):
             force.addParticle([charge, sigma, epsilon])
         for p1, p2 in exclusions:
             force.addExclusion(p1, p2)
-        force.addInteractionGroup(ligand_set, all_indices)
+        force.addInteractionGroup(boosted_set, all_indices)
         force.setNonbondedMethod(custom_method)
         force.setCutoffDistance(nb_force.getCutoffDistance())
         if nb_force.getUseSwitchingFunction():
@@ -120,10 +111,253 @@ def separate_ligand_interactions(system, topology, timask1):
     cancel = make_ligand_force(-1, group=0)
     cancel.setName(LIGAND_FORCE_NAME + "Cancel")
     system.addForce(cancel)
+    return nb_force
+
+
+def separate_ligand_interactions(system, topology, timask1):
+    """
+    Expose the bound ligand's nonbonded interaction energy E_L (its atoms with
+    every atom) as Force Group 1 so it can be boosted.
+
+    timask1 may match several copies of the ligand, one residue each. Only
+    copy 0, the first matched residue, is the bound ligand and enters E_L; the
+    other copies stay in the main NonbondedForce like any other molecule, in
+    group 0. LigandCopySwapper keeps the bound molecule in the copy-0 slot.
+
+    The main NonbondedForce is left untouched for every copy, so the unboosted
+    potential is exactly the original one (including PME reciprocal space).
+    E_L is added in group 1 and the same term with opposite sign is added in
+    group 0; the two cancel in the total energy. Group 0 is therefore the
+    remaining potential energy, which the LiGaMD dual boost boosts second.
+    """
+    print(f"LiGaMD: Isolating ligand atoms using mask: {timask1}")
+
+    copies = group_ligand_copies(topology, timask1)
+    ligand_indices = copies[0]
+
+    _add_boosted_nonbonded(system, ligand_indices)
 
     print(f"LiGaMD: Exposed nonbonded energy of {len(ligand_indices)} ligand atoms "
           f"(copy 0 of {len(copies)}) as Force Group 1.")
     return system
+
+
+def select_receptor_atoms(topology, copies, selection=None):
+    """
+    LiGaMD3 receptor atoms. With `selection` (MDTraj), those atoms minus the
+    ligand copies. Otherwise every residue that is not water, not a free ion
+    (a single-atom residue with no bonds) and not a ligand copy: protein plus
+    cofactors, e.g. a heme split into MCPB residues including its bonded iron.
+    """
+    md_top = mdtraj.Topology.from_openmm(topology)
+    ligand_atoms = {i for c in copies for i in c}
+    if selection is not None:
+        atoms = [int(i) for i in md_top.select(selection) if int(i) not in ligand_atoms]
+        if not atoms:
+            raise ValueError(f"LiGaMD3 Error: receptor selection '{selection}' matches no "
+                             "atoms outside the ligand copies.")
+        return atoms
+    bonded = set()
+    for a, b in md_top.bonds:
+        bonded.update((a.index, b.index))
+    atoms = []
+    for residue in md_top.residues:
+        if residue.is_water:
+            continue
+        if residue.n_atoms == 1 and residue.atom(0).index not in bonded:
+            continue   # free ion
+        atoms.extend(a.index for a in residue.atoms if a.index not in ligand_atoms)
+    if not atoms:
+        raise ValueError("LiGaMD3 Error: no receptor atoms found; set <receptor>.")
+    return atoms
+
+
+def separate_ligamd3_interactions(system, topology, timask1, receptor=None):
+    """
+    LiGaMD3 (Wang & Miao, JCTC 2024, 20, 5829), Eq. 5: the selectively boosted
+    energy is the ligand's essential non-bonded energy V_L = V_LL,nb + V_PL,nb,
+    i.e. bound copy 0 with itself and with the receptor. Its interactions with
+    water, ions and the other ligand copies (V_LE) belong to the remaining
+    non-bonded energy V_D (group 0, second boost). Bonded terms go to group 2
+    (third boost); see integrator_factory.set_ligamd3_groups.
+
+    Returns the receptor atom indices.
+    """
+    print(f"LiGaMD3: Isolating ligand atoms using mask: {timask1}")
+    copies = group_ligand_copies(topology, timask1)
+    receptor_atoms = select_receptor_atoms(topology, copies, receptor)
+    _add_boosted_nonbonded(system, copies[0], receptor_atoms)
+    how = f"selection '{receptor}'" if receptor is not None else "all but water, free ions and ligand copies"
+    print(f"LiGaMD3: ligand essential non-bonded energy = copy 0 ({len(copies[0])} atoms, of "
+          f"{len(copies)} copies) with itself and {len(receptor_atoms)} receptor atoms ({how}) "
+          "as Force Group 1.")
+    return receptor_atoms
+
+
+def _positions_nm(positions):
+    if unit.is_quantity(positions):
+        positions = positions.value_in_unit(unit.nanometer)
+    return np.array([[float(v[0]), float(v[1]), float(v[2])] for v in positions])
+
+
+def _box_nm(box_vectors):
+    if box_vectors is None:
+        return None
+    if unit.is_quantity(box_vectors):
+        box_vectors = box_vectors.value_in_unit(unit.nanometer)
+    return np.array([[float(v[0]), float(v[1]), float(v[2])] for v in box_vectors])
+
+
+def select_pocket_residues(topology, positions, box_vectors, copies, cutoff=0.5 * unit.nanometer,
+                           selection=None):
+    """
+    Binding-pocket residues for LiGaMD2, as residue indices of `topology`.
+
+    With `selection` (an MDTraj selection), every residue with an atom in it.
+    Otherwise every protein residue with any atom within `cutoff` of any atom
+    of ligand copy 0 in `positions` (minimum image when a box is given), the
+    "protein residues within 5 A of ligand" of Wang & Miao 2023. Non-protein
+    residues such as a heme are only included through `selection`. The pocket
+    is fixed for the whole run.
+    """
+    md_top = mdtraj.Topology.from_openmm(topology)
+    ligand_residues = {md_top.atom(c[0]).residue.index for c in copies}
+    if selection is not None:
+        atoms = md_top.select(selection)
+        residues = sorted({md_top.atom(int(i)).residue.index for i in atoms})
+        if not residues:
+            raise ValueError(f"LiGaMD2 Error: pocket selection '{selection}' matches no atoms.")
+        overlap = ligand_residues & set(residues)
+        if overlap:
+            raise ValueError(f"LiGaMD2 Error: pocket selection '{selection}' includes ligand "
+                             f"residues {sorted(overlap)}; the pocket must not contain the ligand.")
+        return residues
+    if unit.is_quantity(cutoff):
+        cutoff = cutoff.value_in_unit(unit.nanometer)
+    xyz = _positions_nm(positions)
+    box = _box_nm(box_vectors)
+    ligand_xyz = xyz[copies[0]]
+    residues = []
+    for residue in md_top.residues:
+        if not residue.is_protein or residue.index in ligand_residues:
+            continue
+        atoms = [a.index for a in residue.atoms]
+        if minimum_image_distance(xyz[atoms], ligand_xyz, box) < cutoff:
+            residues.append(residue.index)
+    if not residues:
+        raise ValueError(f"LiGaMD2 Error: no protein residue within {cutoff} nm of ligand copy 0. "
+                         "Check timask1 and the input coordinates, or set <pocket>.")
+    return residues
+
+
+def separate_ligand_essential_energy(system, topology, positions, box_vectors, timask1,
+                                     pocket=None, pocket_cutoff=0.5 * unit.nanometer):
+    """
+    LiGaMD2 (Wang & Miao, JCTC 2023, 19, 733): expose the "ligand essential
+    potential energy" as force group 1. With S = ligand copy 0 + pocket
+    residues, it is
+
+      * every non-bonded pair with at least one atom in S (ligand-ligand,
+        pocket-pocket, ligand-pocket, and both with the rest of the protein
+        and the solvent), including those 1-4 pairs, and
+      * the bonded terms (bonds, angles, torsions, CMAP) whose atoms all lie
+        in S.
+
+    Bonded terms crossing the pocket boundary stay in group 0 with everything
+    else. The non-bonded part is added as +E in group 1 and -E in group 0 (the
+    main NonbondedForce is untouched, so PME reciprocal space stays exact and
+    unboosted); the bonded and 1-4 terms are moved out of their forces into
+    new forces in group 1. The total potential energy is unchanged.
+
+    Returns the pocket residue indices.
+    """
+    print(f"LiGaMD2: Isolating ligand atoms using mask: {timask1}")
+    copies = group_ligand_copies(topology, timask1)
+    pocket_residues = select_pocket_residues(topology, positions, box_vectors, copies,
+                                             pocket_cutoff, pocket)
+    residue_list = list(topology.residues())
+    pocket_atoms = [a.index for r in pocket_residues for a in residue_list[r].atoms()]
+    boosted = set(copies[0]) | set(pocket_atoms)
+
+    nb_force = _add_boosted_nonbonded(system, boosted)
+
+    # 1-4 (and any other non-zero) exceptions with an atom in S: move them out
+    # of the main force into group 1. Their pairs stay excluded everywhere.
+    pairs = openmm.CustomBondForce(
+        "138.935456*chargeProd/r + 4*epsilon*((sigma/r)^12-(sigma/r)^6)")
+    for name in ("chargeProd", "sigma", "epsilon"):
+        pairs.addPerBondParameter(name)
+    pairs.setUsesPeriodicBoundaryConditions(nb_force.getExceptionsUsePeriodicBoundaryConditions())
+    for i in range(nb_force.getNumExceptions()):
+        p1, p2, qq, sigma, epsilon = nb_force.getExceptionParameters(i)
+        if (p1 in boosted or p2 in boosted) and (qq._value != 0.0 or epsilon._value != 0.0):
+            pairs.addBond(p1, p2, [qq, sigma, epsilon])
+            nb_force.setExceptionParameters(i, p1, p2, 0.0, sigma, 0.0)
+    moved = {"1-4 pairs": pairs.getNumBonds()}
+    new_forces = [(pairs, "Pairs14")]
+
+    inside = lambda *atoms: all(a in boosted for a in atoms)
+    for force in list(system.getForces()):
+        if isinstance(force, openmm.HarmonicBondForce):
+            new = openmm.HarmonicBondForce()
+            for i in range(force.getNumBonds()):
+                a, b, r0, k = force.getBondParameters(i)
+                if inside(a, b) and k._value != 0.0:
+                    new.addBond(a, b, r0, k)
+                    force.setBondParameters(i, a, b, r0, 0.0)
+            label, count = "Bonds", new.getNumBonds()
+        elif isinstance(force, openmm.HarmonicAngleForce):
+            new = openmm.HarmonicAngleForce()
+            for i in range(force.getNumAngles()):
+                a, b, c, theta0, k = force.getAngleParameters(i)
+                if inside(a, b, c) and k._value != 0.0:
+                    new.addAngle(a, b, c, theta0, k)
+                    force.setAngleParameters(i, a, b, c, theta0, 0.0)
+            label, count = "Angles", new.getNumAngles()
+        elif isinstance(force, openmm.PeriodicTorsionForce):
+            new = openmm.PeriodicTorsionForce()
+            for i in range(force.getNumTorsions()):
+                a, b, c, d, n, phase, k = force.getTorsionParameters(i)
+                if inside(a, b, c, d) and k._value != 0.0:
+                    new.addTorsion(a, b, c, d, n, phase, k)
+                    force.setTorsionParameters(i, a, b, c, d, n, phase, 0.0)
+            label, count = "Torsions", new.getNumTorsions()
+        elif isinstance(force, openmm.CMAPTorsionForce):
+            new = openmm.CMAPTorsionForce()
+            for m in range(force.getNumMaps()):
+                size, energy = force.getMapParameters(m)
+                new.addMap(size, energy)
+            zero_maps = {}
+            for i in range(force.getNumTorsions()):
+                m, a1, a2, a3, a4, b1, b2, b3, b4 = force.getTorsionParameters(i)
+                if inside(a1, a2, a3, a4, b1, b2, b3, b4):
+                    new.addTorsion(m, a1, a2, a3, a4, b1, b2, b3, b4)
+                    size = force.getMapParameters(m)[0]
+                    if size not in zero_maps:
+                        zero_maps[size] = force.addMap(size, [0.0] * size * size)
+                    force.setTorsionParameters(i, zero_maps[size], a1, a2, a3, a4, b1, b2, b3, b4)
+            label, count = "CMAP", new.getNumTorsions()
+        else:
+            continue
+        if count:
+            new.setUsesPeriodicBoundaryConditions(force.usesPeriodicBoundaryConditions())
+            new_forces.append((new, label))
+        moved[label] = moved.get(label, 0) + count
+
+    for force, label in new_forces:
+        if label == "Pairs14" and force.getNumBonds() == 0:
+            continue
+        force.setName(ESSENTIAL_FORCE_PREFIX + label)
+        force.setForceGroup(1)
+        system.addForce(force)
+
+    names = [f"{residue_list[r].name}{residue_list[r].id}" for r in pocket_residues]
+    how = f"selection '{pocket}'" if pocket is not None else f"within {pocket_cutoff} of copy 0"
+    print(f"LiGaMD2: pocket = {len(pocket_residues)} residues ({how}): {' '.join(names)}")
+    print(f"LiGaMD2: boosted set = {len(copies[0])} ligand atoms (copy 0 of {len(copies)}) + "
+          f"{len(pocket_atoms)} pocket atoms; moved to Force Group 1: "
+          + ", ".join(f"{v} {k}" for k, v in moved.items()))
+    return pocket_residues
 
 
 def create_ligand_swapper(system, topology, timask1, swap_site,
@@ -178,12 +412,16 @@ class GamdSimulation:
         self.second_boost_group = None
         self.first_boost_type = None
         self.second_boost_type = None
+        self.third_boost_group = None
+        self.third_boost_type = None
         self.topology = None
         self.positions = None
         self.box_vectors = None
         self.platform = "CUDA"
         self.device_index = 0
         self.ligand_swapper = None
+        self.pocket_residues = None
+        self.receptor_atoms = None
 
 
 class GamdSimulationFactory:
@@ -292,11 +530,27 @@ class GamdSimulationFactory:
             if not hasattr(config.integrator, "timask1") or config.integrator.timask1 is None:
                 raise Exception("LiGaMD Error: 'timask1' must be defined in the XML integrator section.")
             
-            gamdSimulation.system = separate_ligand_interactions(
-                gamdSimulation.system,
-                gamdSimulation.topology,
-                config.integrator.timask1
-            )
+            if is_ligamd3_boost_type(boost_type):
+                gamdSimulation.receptor_atoms = separate_ligamd3_interactions(
+                    gamdSimulation.system,
+                    gamdSimulation.topology,
+                    config.integrator.timask1,
+                    config.integrator.receptor)
+            elif is_ligamd2_boost_type(boost_type):
+                gamdSimulation.pocket_residues = separate_ligand_essential_energy(
+                    gamdSimulation.system,
+                    gamdSimulation.topology,
+                    gamdSimulation.positions,
+                    gamdSimulation.box_vectors,
+                    config.integrator.timask1,
+                    config.integrator.pocket,
+                    config.integrator.pocket_cutoff)
+            else:
+                gamdSimulation.system = separate_ligand_interactions(
+                    gamdSimulation.system,
+                    gamdSimulation.topology,
+                    config.integrator.timask1
+                )
             gamdSimulation.ligand_swapper = create_ligand_swapper(
                 gamdSimulation.system,
                 gamdSimulation.topology,
@@ -319,12 +573,15 @@ class GamdSimulationFactory:
                 config.integrator.number_of_steps.total_simulation_length,
                 config.integrator.number_of_steps.averaging_window_interval,
                 sigma0p=config.integrator.sigma0.primary,
-                sigma0d=config.integrator.sigma0.secondary)
-            
+                sigma0d=config.integrator.sigma0.secondary,
+                sigma0b=config.integrator.sigma0.tertiary)
+
             [gamdSimulation.first_boost_group,
              gamdSimulation.second_boost_group,
              integrator, gamdSimulation.first_boost_type,
-             gamdSimulation.second_boost_type] = result
+             gamdSimulation.second_boost_type] = result[:5]
+            if len(result) == 7:   # LiGaMD3 third boost
+                gamdSimulation.third_boost_group, gamdSimulation.third_boost_type = result[5:]
             
             integrator.setRandomNumberSeed(config.integrator.random_seed)
             integrator.setFriction(config.integrator.friction_coefficient)
