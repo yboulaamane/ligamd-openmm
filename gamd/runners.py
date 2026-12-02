@@ -1,12 +1,15 @@
-import time 
+import time
 import datetime
 import glob
+import math
 import os
 import shutil
 import subprocess
 import sys
+import warnings
 
 import mdtraj
+import openmm
 import openmm.unit as unit
 import openmm.app as openmm_app
 
@@ -46,6 +49,146 @@ def write_gamd_production_restart_file(output_directory, integrator,
     with open(gamd_prod_restart_filename, "w") as gamd_prod_restart_file:
         for key in values.keys():
             gamd_prod_restart_file.write(key + "=" + str(values[key]) + "\n")
+
+
+RESTART_CHECKPOINT_FILENAME = "gamd_restart.checkpoint"
+RESTART_CHECKPOINT_BACKUP_SUFFIX = ".bak"
+PLATFORM_INFO_FILENAME = "platform-info.txt"
+
+
+class CheckpointRestoreError(RuntimeError):
+    """
+    The state restored from a restart checkpoint is not consistent, so the
+    run must not continue (and must not overwrite the checkpoint).
+    """
+
+
+def save_checkpoint(simulation, filename):
+    """
+    Write the checkpoint to a temporary file and move it into place, so an
+    interrupted write never leaves a truncated checkpoint behind.
+    """
+    temporary_filename = filename + ".tmp"
+    simulation.saveCheckpoint(temporary_filename)
+    os.replace(temporary_filename, filename)
+
+
+def check_restored_integrator_state(integrator, context, current_step,
+                                    temperature, checkpoint_filename):
+    """
+    Sanity-check a GaMD integrator right after loadCheckpoint().
+
+    OpenMM checkpoints are only portable between identical hardware and
+    software: loading a CUDA checkpoint written on one GPU model on another
+    one can restore the CustomIntegrator global variables scrambled (seen
+    with OpenMM 8.2, RTX 2080 Ti -> RTX 4090) without any error. The run then
+    goes to NaN, and by that time the checkpoint has been overwritten.
+
+    Checks that stepCount matches the restored simulation time, that
+    thermal_energy is kT at the configured temperature and that the
+    restored potential energy is finite. Raises CheckpointRestoreError
+    otherwise.
+    """
+    problems = []
+    names = {integrator.getGlobalVariableName(index)
+             for index in range(integrator.getNumGlobalVariables())}
+
+    if "stepCount" in names:
+        step_count = integrator.getGlobalVariableByName("stepCount")
+        tolerance = max(1.0, 1e-6 * abs(current_step))
+        if not (math.isfinite(step_count) and
+                abs(step_count - current_step) <= tolerance):
+            problems.append(
+                "integrator stepCount is %r but the checkpoint time "
+                "corresponds to step %d" % (step_count, current_step))
+
+    if "thermal_energy" in names:
+        if not unit.is_quantity(temperature):
+            temperature = temperature * unit.kelvin
+        expected_kt = (unit.BOLTZMANN_CONSTANT_kB * unit.AVOGADRO_CONSTANT_NA
+                       * temperature).value_in_unit(unit.kilojoule_per_mole)
+        thermal_energy = integrator.getGlobalVariableByName("thermal_energy")
+        if not (math.isfinite(thermal_energy) and
+                math.isclose(thermal_energy, expected_kt, rel_tol=1e-5)):
+            problems.append(
+                "integrator thermal_energy is %r kJ/mol but kT at %s is "
+                "%.6g kJ/mol" % (thermal_energy, temperature, expected_kt))
+
+    potential_energy = context.getState(getEnergy=True).getPotentialEnergy()
+    potential_energy = potential_energy.value_in_unit(unit.kilojoule_per_mole)
+    if not math.isfinite(potential_energy):
+        problems.append("the restored potential energy is %r"
+                        % potential_energy)
+
+    if problems:
+        raise CheckpointRestoreError(
+            "The state restored from %s is inconsistent:\n  - %s\n"
+            "The checkpoint was probably written on a different GPU model or "
+            "platform (or a different OpenMM/driver version). OpenMM "
+            "checkpoints are only portable to identical hardware and "
+            "software, so restart on the same GPU model and platform that "
+            "wrote it. Nothing was written: the checkpoint and the output "
+            "files are unchanged."
+            % (checkpoint_filename, "\n  - ".join(problems)))
+
+
+def describe_platform(context):
+    """
+    Return a dict describing the platform and device the context runs on.
+    """
+    platform = context.getPlatform()
+    info = {"platform": platform.getName(),
+            "openmm_version": openmm.__version__}
+    for property_name in ("DeviceName", "DeviceIndex", "Precision"):
+        if property_name in platform.getPropertyNames():
+            try:
+                info[property_name] = platform.getPropertyValue(
+                    context, property_name)
+            except Exception:
+                pass
+    return info
+
+
+def write_platform_info(output_directory, info):
+    filename = os.path.join(output_directory, PLATFORM_INFO_FILENAME)
+    with open(filename, "w") as info_file:
+        for key, value in info.items():
+            info_file.write("%s=%s\n" % (key, value))
+
+
+def read_platform_info(output_directory):
+    filename = os.path.join(output_directory, PLATFORM_INFO_FILENAME)
+    if not os.path.exists(filename):
+        return None
+    info = {}
+    with open(filename) as info_file:
+        for line in info_file:
+            key, separator, value = line.rstrip("\n").partition("=")
+            if separator:
+                info[key] = value
+    return info
+
+
+def warn_if_platform_changed(recorded, current):
+    """
+    Warn when a restart runs on a different platform or device than the one
+    recorded in the output directory. The checkpoint check still decides
+    whether the run may continue.
+    """
+    if recorded is None:
+        return False
+    keys = ("platform", "DeviceName", "Precision", "openmm_version")
+    differences = ["%s: %s -> %s" % (key, recorded.get(key), current.get(key))
+                   for key in keys
+                   if recorded.get(key) != current.get(key)]
+    if differences:
+        warnings.warn(
+            "Restarting on a different platform/device than the one that "
+            "wrote this run (%s). OpenMM checkpoints are not portable "
+            "between GPU models; restart on the same model if possible."
+            % "; ".join(differences), RuntimeWarning, stacklevel=2)
+        return True
+    return False
 
 
 def get_config_and_simulation_values(gamd_simulation, config):
@@ -420,7 +563,8 @@ class Runner:
             = get_config_and_simulation_values(self.gamd_simulation, self.config)
 
         restart_checkpoint_filename = os.path.join(
-            output_directory, "gamd_restart.checkpoint")
+            output_directory, RESTART_CHECKPOINT_FILENAME)
+        platform_info = describe_platform(simulation.context)
 
         if not restart:
             create_output_directories(
@@ -428,11 +572,27 @@ class Runner:
                 overwrite_output)
 
         if restart:
+            #
+            # Nothing may be written to the output directory until the
+            # restored state has been checked: a checkpoint loaded on a
+            # different GPU model can come back scrambled, and the first
+            # batch would otherwise overwrite it before failing.
+            #
+            warn_if_platform_changed(read_platform_info(output_directory),
+                                     platform_info)
             simulation.loadCheckpoint(restart_checkpoint_filename)
             state = simulation.context.getState()
             state_time = state.getTime().value_in_unit(unit.picoseconds)
             integrator_dt = dt.value_in_unit(unit.picoseconds)
             current_step = int(round(state_time / integrator_dt))
+            check_restored_integrator_state(
+                integrator, simulation.context, current_step,
+                self.config.temperature, restart_checkpoint_filename)
+            # Keep the checkpoint this run started from: the first batch
+            # overwrites gamd_restart.checkpoint.
+            shutil.copy2(restart_checkpoint_filename,
+                         restart_checkpoint_filename +
+                         RESTART_CHECKPOINT_BACKUP_SUFFIX)
             simulation.currentStep = current_step
             print("restarting from saved checkpoint:",
                   restart_checkpoint_filename, "at step:", current_step)
@@ -458,6 +618,7 @@ class Runner:
 
         self.save_initial_configuration(production_logging_start_step,
                                         self.config.temperature)
+        write_platform_info(output_directory, platform_info)
 
         print("Running: \t ",
               str(integrator.get_total_simulation_steps() - current_step),
@@ -475,7 +636,7 @@ class Runner:
             step = self.running_rates.get_step_from_frame(batch_frame)
 
             if self.running_rates.is_save_step(step):
-                simulation.saveCheckpoint(restart_checkpoint_filename)
+                save_checkpoint(simulation, restart_checkpoint_filename)
 
             gamd_logger.mark_energies()
             if self.running_rates.is_save_step(step):
@@ -527,7 +688,7 @@ class Runner:
         gamd_reweighting_logger.close()
         debug_logger.close()
 
-        simulation.saveCheckpoint(restart_checkpoint_filename)
+        save_checkpoint(simulation, restart_checkpoint_filename)
         print_runtime_information(start_date_time, dt, nstlim, current_step)
         production_starting_frame = (((ntcmd + nteb) / chunk_size) +
                                      reweighting_offset)

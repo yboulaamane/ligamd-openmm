@@ -218,6 +218,14 @@ gamdRunner xml ligamd.xml -r                 # restart from the last checkpoint
 
 Run several independent replicas, each with a different `<random-seed>` and its own output directory (`-o`). That usually samples unbinding better than one long trajectory.
 
+**Restart on the same GPU model.** OpenMM checkpoints are only portable between identical hardware and software (platform, GPU model, precision, OpenMM version). A CUDA checkpoint written on one GPU model and loaded on another can load without error but with the GaMD integrator state scrambled, and the run then fails with NaN. On a cluster with several GPU models, pin each run to one model, for example with a SLURM `--constraint` or `--gres=gpu:<model>:1`. Using another GPU of the same model (`-d`) is fine.
+
+`gamdRunner -r` protects the run against this:
+
+- After loading `gamd_restart.checkpoint` it checks the restored state: the integrator `stepCount` must match the checkpoint time, `thermal_energy` must equal kT at the configured `<temperature>`, and the potential energy must be finite. If any check fails it stops with a `CheckpointRestoreError` before writing anything, so the checkpoint and all output files are left as they were. Restart again on the original GPU model.
+- If the checks pass, it copies the checkpoint to `gamd_restart.checkpoint.bak` before the first new checkpoint is written. If the restarted run fails and leaves an unusable checkpoint, copy the `.bak` back to `gamd_restart.checkpoint` and restart from it.
+- The platform and device of each start are recorded in `platform-info.txt`. `-r` warns when they differ from the recorded ones.
+
 ### 6. Outputs
 
 Main files in the output directory:
@@ -229,6 +237,8 @@ Main files in the output directory:
 | `state-data.log` | Potential/total energy, per-force energies, temperature, volume |
 | `gamd-running.csv` | Boost statistics over time (Vmax, Vmin, Vavg, sigmaV, k0, k, threshold) per group |
 | `gamd-restart.dat` | Boost statistics (Vmax, Vmin, Vavg, sigmaV) at the end of the run |
+| `gamd_restart.checkpoint` | OpenMM checkpoint for `-r` (`.bak`: the checkpoint the last restart started from) |
+| `platform-info.txt` | Platform, GPU and OpenMM version of the last start |
 | `ligand-swaps.log` | Multi-copy runs only: step, copy swapped into the boosted slot, and both copies' distances to the site |
 
 Reweight free-energy profiles from `gamd.log` with [PyReweighting](https://github.com/MiaoLab20/PyReweighting).
