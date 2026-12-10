@@ -214,8 +214,15 @@ def get_config_and_simulation_values(gamd_simulation, config):
 def print_runtime_information(start_date_time, dt, nstlim, current_step):
     end_date_time = datetime.datetime.now()
     time_difference = end_date_time - start_date_time
-    if time_difference.seconds > 0:
-        steps_per_second = (nstlim - current_step) / time_difference.seconds
+    #
+    # NOTE: timedelta.seconds is the seconds *within the day* (0-86399), so
+    # using it here discarded every whole day of a run and reported a rate
+    # inflated by elapsed/(elapsed % 86400). A 43 h run was reported at
+    # 693 ns/day instead of 309. total_seconds() is the elapsed time.
+    #
+    elapsed_seconds = time_difference.total_seconds()
+    if elapsed_seconds > 0:
+        steps_per_second = (nstlim - current_step) / elapsed_seconds
     else:
         steps_per_second = 0
     daily_execution_rate = (steps_per_second * 3600 * 24 * dt)
@@ -227,6 +234,7 @@ def print_runtime_information(start_date_time, dt, nstlim, current_step):
     print("Daily execution rate:         ",
           str(daily_execution_rate.value_in_unit(unit.nanoseconds)),
           " ns per day.")
+    return daily_execution_rate
 
 
 class RunningRates:
