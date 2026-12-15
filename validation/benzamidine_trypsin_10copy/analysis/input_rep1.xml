@@ -1,0 +1,52 @@
+<?xml version="1.0" ?>
+<!-- Trypsin + 10 BEN, original LiGaMD as in Miao et al. JCTC 2020 (Appendix D):
+     ligand boost upper bound, second boost lower bound (iEP=2, iED=1), sigma0 2.0/6.0
+     (sigma0P 2.0 instead of the paper's 4.0: our ligand energy is real-space only, sigmaV ~3.3,
+     and 4.0 sat at sigmaV and made the upper bound run away; 2.0 as in LiGaMD3),
+     swap when a free copy's amidine N is within 3.7 A of Asp189 CG. -->
+<gamd>
+    <temperature>310.0</temperature>
+    <system>
+        <nonbonded-method>PME</nonbonded-method>
+        <nonbonded-cutoff>1.0</nonbonded-cutoff>
+        <constraints>HBonds</constraints>
+    </system>
+    <barostat><pressure>1.0</pressure><frequency>25</frequency></barostat>
+    <run-minimization>True</run-minimization>
+    <integrator>
+        <algorithm>langevin</algorithm>
+        <boost-type>mixed-ligamd-dual</boost-type>
+        <timask1>resname BEN</timask1>
+        <swap-site>resid 170 and name CG</swap-site>
+        <swap-cutoff>0.37</swap-cutoff>
+        <swap-interval>500</swap-interval>
+        <swap-ligand-atoms>name N1 or name N2</swap-ligand-atoms>
+        <sigma0><primary>2.0</primary><secondary>6.0</secondary></sigma0>
+        <random-seed>1001</random-seed>
+        <dt>0.002</dt>
+        <friction-coefficient>1.0</friction-coefficient>
+        <number-of-steps>
+            <conventional-md-prep>1260000</conventional-md-prep>
+            <conventional-md>1680000</conventional-md>
+            <gamd-equilibration-prep>280000</gamd-equilibration-prep>
+            <gamd-equilibration>27300000</gamd-equilibration>
+            <gamd-production>250000000</gamd-production>
+            <averaging-window-interval>140000</averaging-window-interval>
+        </number-of-steps>
+    </integrator>
+    <input-files>
+        <amber>
+            <topology>/home/yboulaamane/ligamd_bench/inputs/trypsin_10ben.prmtop</topology>
+            <coordinates type="rst7">/home/yboulaamane/ligamd_bench/inputs/trypsin_10ben.rst7</coordinates>
+        </amber>
+    </input-files>
+    <outputs>
+        <directory>output</directory>
+        <overwrite-output>False</overwrite-output>
+        <reporting>
+            <energy><interval>5000</interval></energy>
+            <coordinates><file-type>DCD</file-type><interval>5000</interval></coordinates>
+            <statistics><interval>500</interval></statistics>
+        </reporting>
+    </outputs>
+</gamd>

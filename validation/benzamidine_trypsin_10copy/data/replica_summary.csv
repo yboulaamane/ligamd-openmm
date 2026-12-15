@@ -1,0 +1,7 @@
+replica,production_ns,boost_total_mean,boost_total_sd,boost_ligand_mean,boost_bonded_mean,dissociation_time_ns,dissociated_during_equilibration,site_occupied_in_production_ns,dissociations_scored,rebindings_scored,swap_log_entries,ligand_conc_M,box_volume_nm3
+rep1,500,14.83,4.918,6.991,7.84,287.6,0,197.9,1,0,7,0.0513,323.7
+rep2,500,18.28,5.538,10.2,8.08,369.3,0,305.5,1,0,0,0.05128,323.8
+rep3,500,12.86,3.455,5.031,7.825,66.6,0,7.6,1,0,0,0.05129,323.7
+rep4,500,13.7,4.326,5.887,7.815,126.2,0,66.0,1,0,0,0.05129,323.7
+rep5,500,21.99,4.015,14.14,7.853,43.7,1,9.7,1,1,4,0.05129,323.8
+rep6,500,21.01,3.683,13.27,7.745,51.0,1,0.3,0,0,2,0.05129,323.7

@@ -29,13 +29,39 @@ With the addition of **LiGaMD**, this module allows researchers to:
 - Open binding pockets without risking solvent instability
 - Enhance sampling of ligand binding and unbinding events
 
-### Validation benchmark
+### Validation
 
-The benzamidine–trypsin benchmark compares six replicas each of unbiased MD, protein-GaMD, and LiGaMD dual boost. The strict ligand–protein separation threshold is reached in **0/6**, **1/6**, and **6/6** replicas, respectively, and the ranking is unchanged across 6, 8, and 10 Å cutoffs.
+Benzamidine leaving the S1 pocket of trypsin under LiGaMD. Protein in grey, Asp189 (the
+anchor residue) in green, the ten benzamidine copies in teal and blue. Replica 5, 558 ns.
 
-![Benzamidine–trypsin benchmark](validation/benzamidine_trypsin/figures/benchmark_summary.png)
+![Benzamidine leaving trypsin](validation/benzamidine_trypsin_10copy/figures/egress.gif)
 
-See the [complete benchmark, processed data, interpretation limits, and reproducible plotting script](validation/benzamidine_trypsin/README.md). This validates enhanced egress sampling; it does not by itself establish physical residence times or converged binding thermodynamics.
+Two benchmarks are included. Both ship the processed data and the script that draws their
+figures; neither ships trajectories.
+
+**Does the ligand boost actually make ligands leave?** Yes, and plain MD does not.
+Six replicas of each method, same system, same length:
+
+| Method | Replicas where the ligand left |
+|---|---|
+| Plain MD | 0 / 6 |
+| GaMD (boost on the protein) | 1 / 6 |
+| **LiGaMD (boost on the ligand)** | **6 / 6** |
+
+The ranking is the same whether "left" means 6, 8 or 10 Å.
+→ [full comparison](validation/benzamidine_trypsin/README.md)
+
+**Can a binding free energy be recovered from those runs?** Not from these ones. A longer
+benchmark (six replicas, 3.35 µs total, ten ligand copies) shows every replica losing its
+ligand but only **one rebinding event** in the whole set, where the reference
+implementation sees ligands rebind repeatedly. Without ligands going back and forth, the
+bound/unbound ratio the free energy is computed from never settles, and the numbers that
+come out move by more than 10 kcal/mol depending on where you draw the line between
+"bound" and "unbound". That benchmark measures how far off it is and why.
+→ [reweighting benchmark](validation/benzamidine_trypsin_10copy/README.md)
+
+So: the implementation accelerates ligand escape reliably. It does not yet give trustworthy
+binding free energies or residence times.
 
 ---
 
@@ -151,7 +177,17 @@ The ligand's non-bonded interaction energy with every atom in the system becomes
 - `<primary>`: upper limit of the ligand boost's standard deviation (kcal/mol).
 - `<secondary>`: upper limit of the second boost's standard deviation (kcal/mol): the remaining potential energy, or the dihedrals in `-dihedral` modes. Dual modes only; ignored otherwise.
 
-Larger values give stronger acceleration but noisier reweighting.
+**Which way is "stronger" depends on the threshold.** Under the lower bound (`ligamd-dual` and the other non-`upper` modes) a larger `sigma0` gives a stronger boost. Under the upper bound — the `upper-*` modes, and the ligand boost in the `mixed-*` modes the paper uses — it is the other way round:
+
+```
+k0'' = (1 - sigma0 / sigmaV) * (Vmax - Vmin) / (Vavg - Vmin)
+```
+
+so a *smaller* `sigma0` gives a stronger boost, and **`sigma0` must stay below `sigmaV`** — the standard deviation of that group's energy, which `gamd.log` reports. At `sigma0 = sigmaV` the expression diverges. If a run produces boosts of hundreds or thousands of kcal/mol with the force weight collapsing toward zero, this is why; lowering `sigma0` further makes it worse, not better.
+
+In the benzamidine–trypsin benchmark the ligand energy has `sigmaV` ~ 3.3 kcal/mol, so the paper's `sigma0` of 4.0 sat right at it and ran away. 2.0 was used instead. Check `sigmaV` in `gamd.log` before choosing.
+
+Stronger boosts also make reweighting harder, and past a point impossible — [the reweighting benchmark](validation/benzamidine_trypsin_10copy/README.md) shows where that limit falls.
 
 ### 4. Example configuration
 
@@ -286,7 +322,7 @@ The total boost of a frame is the sum of the two boost-energy columns (columns 7
 Ligand–ligand pairs beyond 1-4 are included, so the ligand's own long-range intramolecular interactions are boosted too.
 
 **What the ligand boost does not include.** These terms stay in group 0. In `ligamd-dual` and `upper-ligamd-dual` they get the second boost instead; in the other modes they are not boosted:
-- PME reciprocal-space (long-range) electrostatics of the ligand. `CustomNonbondedForce` cannot compute reciprocal space, and the LiGaMD paper does not say how this part is treated, so this is an open question rather than a known deviation.
+- PME reciprocal-space (long-range) electrostatics of the ligand. `CustomNonbondedForce` cannot compute reciprocal space, and the LiGaMD paper does not state how this part is treated. The benzamidine–trypsin benchmark gives indirect evidence that the original includes it: the ligand energy here has `sigmaV` ~ 3.3 kcal/mol, adding the reciprocal-space contribution raises it to ~ 6.5, and the paper's `sigma0` of 4.0 is only usable if `sigmaV` exceeds 4. Treat this as a likely deviation rather than a settled one.
 - The ligand's 1-4 interactions, bonds, angles and dihedrals
 - The LJ long-range dispersion correction
 
