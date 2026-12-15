@@ -52,32 +52,12 @@ same system and length, and the ranking holds at 6, 8 and 10 Å.
 **Can a binding free energy be recovered?** Not from these runs. In a longer benchmark
 (six replicas, 3.35 µs, ten ligand copies) every replica loses its ligand but only **one
 rebinds**, where the reference implementation sees ligands rebind repeatedly. Without
-ligands going back and forth the bound/unbound ratio never settles, and ΔG moves by more
-than 10 kcal/mol depending on where "bound" is said to end.
+ligands going back and forth the bound/unbound ratio never settles, and the binding free
+energy moves by more than 10 kcal/mol depending on where "bound" is said to end.
 
 → [reweighting benchmark](validation/benzamidine_trypsin_10copy/README.md)
 
 Both ship processed data and the script that draws their figures, not trajectories.
-
----|---|
-| Plain MD | 0 / 6 |
-| GaMD (boost on the protein) | 1 / 6 |
-| **LiGaMD (boost on the ligand)** | **6 / 6** |
-
-The ranking is the same whether "left" means 6, 8 or 10 Å.
-→ [full comparison](validation/benzamidine_trypsin/README.md)
-
-**Can a binding free energy be recovered from those runs?** Not from these ones. A longer
-benchmark (six replicas, 3.35 µs total, ten ligand copies) shows every replica losing its
-ligand but only **one rebinding event** in the whole set, where the reference
-implementation sees ligands rebind repeatedly. Without ligands going back and forth, the
-bound/unbound ratio the free energy is computed from never settles, and the numbers that
-come out move by more than 10 kcal/mol depending on where you draw the line between
-"bound" and "unbound". That benchmark measures how far off it is and why.
-→ [reweighting benchmark](validation/benzamidine_trypsin_10copy/README.md)
-
-So: the implementation accelerates ligand escape reliably. It does not yet give trustworthy
-binding free energies or residence times.
 
 ---
 
