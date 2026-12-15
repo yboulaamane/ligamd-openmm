@@ -5,9 +5,8 @@ Six replicas of the paper-faithful LiGaMD dual boost with ten benzamidine copies
 [earlier one](../benzamidine_trypsin/README.md) could not: do ligands come *back*, and can
 a binding free energy be recovered from the biased trajectories?
 
-Short answers: ligands leave reliably, come back once in 3.35 µs, and no — not from these
-runs. The second half of this page explains how far off it is and why, because that is the
-more useful result.
+Ligands leave reliably, come back once in 3.35 µs, and no — not from these runs. How far
+off the free energy is, and why, is the more useful half of this page.
 
 ![Benzamidine leaving trypsin](figures/egress.gif)
 
@@ -65,7 +64,7 @@ The free energy profile rises from the bound well to a bulk plateau near 12 kcal
 where the estimators disagree by ±5 kcal/mol.
 
 The binding free energy comes out at **−6.58 kcal/mol**, close to the experimental −6.2.
-**That agreement is an accident**, and the figure below is the reason to distrust it.
+**That agreement is an accident:**
 
 ![Reweighting limits](figures/reweighting_limits.png)
 
@@ -87,19 +86,14 @@ k_off\* = 6.6 × 10⁶ s⁻¹. Kramers reweighting gives k_off = 0.24 s⁻¹, a 
 4 seconds, against ~600 s⁻¹ (≈ 1.7 ms) measured experimentally — four orders of magnitude
 out. k_on cannot be obtained from one rebinding event.
 
-## Why it fails, in one paragraph
-
-Reweighting turns a biased population ratio into an unbiased one. It cannot create a ratio
-that never equilibrated, and with six departures and one return there is none. On top of
-that, the boost is strong enough that the correction depends on configurations the runs
-never sampled. Both problems need more and better simulation, not better analysis.
-
 ## What would be needed
 
-Ligands binding and unbinding repeatedly within each replica, and a weaker boost relative
-to the sampled range — either σ₀P between 2 and 4, or a ligand energy that includes the
-reciprocal-space term so σ_V is large enough for σ₀P = 4 to be usable, as in the original
-work.
+Both failures are upstream of the estimator: reweighting turns a biased population ratio
+into an unbiased one, and with six departures and one return there is no equilibrated ratio
+to turn. Fixing it needs ligands binding and unbinding repeatedly within each replica, and
+a weaker boost relative to the sampled range — either σ₀P between 2 and 4, or a ligand
+energy including the reciprocal-space term so σ_V is large enough for σ₀P = 4 to work, as
+in the original. More simulation, not better analysis.
 
 ## Other things worth knowing
 

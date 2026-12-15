@@ -31,19 +31,35 @@ With the addition of **LiGaMD**, this module allows researchers to:
 
 ### Validation
 
-Benzamidine leaving the S1 pocket of trypsin under LiGaMD. Protein in grey, Asp189 (the
-anchor residue) in green, the ten benzamidine copies in teal and blue. Replica 5, 558 ns.
-
 ![Benzamidine leaving trypsin](validation/benzamidine_trypsin_10copy/figures/egress.gif)
 
-Two benchmarks are included. Both ship the processed data and the script that draws their
-figures; neither ships trajectories.
+*Benzamidine leaving trypsin's S1 pocket under LiGaMD. Protein grey, Asp189 green, the ten
+ligand copies teal and blue. Replica 5, 558 ns.*
 
-**Does the ligand boost actually make ligands leave?** Yes, and plain MD does not.
-Six replicas of each method, same system, same length:
+**Does the ligand boost make ligands leave?** Yes; plain MD does not. Six replicas each,
+same system and length, and the ranking holds at 6, 8 and 10 Å.
 
 | Method | Replicas where the ligand left |
 |---|---|
+| Plain MD | 0 / 6 |
+| GaMD (boost on the protein) | 1 / 6 |
+| **LiGaMD (boost on the ligand)** | **6 / 6** |
+
+![Method comparison](validation/benzamidine_trypsin/figures/benchmark_summary.png)
+
+→ [full comparison](validation/benzamidine_trypsin/README.md)
+
+**Can a binding free energy be recovered?** Not from these runs. In a longer benchmark
+(six replicas, 3.35 µs, ten ligand copies) every replica loses its ligand but only **one
+rebinds**, where the reference implementation sees ligands rebind repeatedly. Without
+ligands going back and forth the bound/unbound ratio never settles, and ΔG moves by more
+than 10 kcal/mol depending on where "bound" is said to end.
+
+→ [reweighting benchmark](validation/benzamidine_trypsin_10copy/README.md)
+
+Both ship processed data and the script that draws their figures, not trajectories.
+
+---|---|
 | Plain MD | 0 / 6 |
 | GaMD (boost on the protein) | 1 / 6 |
 | **LiGaMD (boost on the ligand)** | **6 / 6** |
